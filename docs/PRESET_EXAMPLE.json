@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id": 0, "name": "Original", "chain": []},
+    {"id": 1, "name": "Monster", "chain": [{"type":"rate","ratio":0.65},{"type":"echo","delayMs":160,"feedback":0.18}]},
+    {"id": 2, "name": "Robot", "chain": [{"type":"ring","frequencyHz":75,"mix":0.85}]},
+    {"id": 3, "name": "Mouse", "chain": [{"type":"rate","ratio":1.6}]},
+    {"id": 4, "name": "Ghost", "chain": [{"type":"reverse"},{"type":"echo","delayMs":300,"feedback":0.55}]},
+    {"id": 5, "name": "Echo", "chain": [{"type":"echo","delayMs":240,"feedback":0.5}]}
+  ],
+  "maxRecordingSeconds": 8,
+  "latencyBudgetMs": 1000
+}

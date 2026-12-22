@@ -1,0 +1,3 @@
+# Confirm actual N16R8 board before selecting Octal PSRAM / flash configuration.
+# Enable PSRAM via menuconfig based on verified module.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

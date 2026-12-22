@@ -1,4 +1,8 @@
-# SLAVE BEAST — Project bootstrap 0.1
+# SLAVE BEAST
+
+<img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
+
+**Project bootstrap 0.1**
 Project bootstrap. 2026-12-23.
 
 ## Objective
