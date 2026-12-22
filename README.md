@@ -1,1 +1,70 @@
-# SLAVE-BEAST
+# SLAVE BEAST — Project bootstrap 0.1
+Project bootstrap. 2026-12-23.
+
+## Objective
+A standalone toy: press and hold any of six physical buttons, record mono audio,
+release, process using that button's preset, then play. A new press interrupts
+playback and starts a fresh recording. No screen, network or computer required
+in normal operation. Windows editor is for adult configuration.
+
+Already selected: ESP32-S3 (intended N16R8), INMP441 digital microphone,
+MAX98357A mono amplifier, enclosed 8-ohm speaker, momentary buttons, 4xAA with
+regulated 5V supply. Exact received components, GPIO assignments, and power
+design must be verified before wiring. Battery regulator not yet ordered.
+
+## Project layout
+- dsp: initial allocation-free C++ DSP core: gain, reverse, ring modulation,
+  feedback echo (no appended tail yet), varispeed (linear interpolation only),
+  digital peak normalization. No hardware dependencies.
+- tests: host test and timing example; this is *not* an ESP benchmark.
+- firmware: ESP-IDF bootstrap probe, deliberately no GPIO or audio outputs.
+  ESP-IDF target build and hardware tests are pending.
+- docs: Windows UI plan, firmware roadmap, serial protocol draft, example presets, detailed DSP roadmap.
+- windows: planned editor, with shared DSP descriptors and native audition engine.
+
+## Current design decisions
+
+Compact PCM storage, float32 DSP, selectable internal sample rate (24 kHz default target), automatic silence trimming, and a 1 s release-to-playback latency target. No ESP-side benchmarks yet.
+
+## Windows development setup
+1. Install ESP-IDF for Windows from the official Espressif installation path,
+   selecting the ESP32-S3 target. Prefer a pinned ESP-IDF 5.5.x release, confirm
+   compatibility against the actual installed toolchain.
+2. Install Git, Visual Studio 2022 Build Tools (C++ workload), and a supported
+   .NET SDK for future Windows app development. Use a known USB data cable.
+3. In an ESP-IDF terminal, from firmware:
+   ```
+   idf.py set-target esp32s3
+   idf.py menuconfig
+   idf.py build
+   ```
+   Confirm the actual module memory and flash settings in menuconfig first. For
+   N16R8, verify 16MB flash and Octal PSRAM; never guess based on a listing.
+4. Only after selecting the verified COM port, with the bare board powered
+   by USB and no external battery power, flash:
+   ```
+   idf.py -p COMx flash monitor
+   ```
+   Replace COMx with the enumerated port. The probe should report free PSRAM
+   and PASS. This source has not yet been compiled against ESP-IDF or flashed.
+5. Next milestone: verify one microphone channel and one button before enabling
+   amplifier playback. No final pin numbers are assigned yet.
+
+Official SDK references:
+- https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32s3/api-reference/peripherals/i2s.html
+- https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/usb-serial-jtag-console.html
+
+## Host DSP test
+Linux/macOS (compiler capable of C++17):
+```
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic dsp/engine.cpp tests/test.cpp -o test
+./test
+```
+Windows (Developer Command Prompt with MSVC):
+```
+cl /std:c++17 /EHsc /O2 dsp\engine.cpp tests\test.cpp /Fe:host_test.exe
+host_test.exe
+```
+The GNU compiler build and host tests passed in the preparation workspace.
+The Windows command is proposed; it was not run here. Timing depends on CPU
+and cannot be extrapolated to ESP32-S3.
