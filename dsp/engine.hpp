@@ -43,6 +43,8 @@ const char* name(Kind k) noexcept;
 Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count, const Hooks& hooks = {}) noexcept;
 Status trim(Buffer& audio, const TrimConfig& config, TrimResult& result, const Hooks& hooks = {}) noexcept;
 // Explicit separate input/output buffers; caller owns the kernel workspace.
+// Import sources may be 8–192 kHz; target must be a supported engine rate,
+// with a maximum conversion ratio of 6 in either direction.
 Status resample(const Buffer& input, Buffer& output, unsigned outputRate, ResamplerWorkspace& work, const Hooks& hooks = {}) noexcept;
 Status pcm16_to_float(const int16_t* input, std::size_t count, Buffer& output, unsigned rate) noexcept;
 Status float_to_pcm16(const Buffer& input, int16_t* output, std::size_t capacity, float ceiling = 1.0f) noexcept;

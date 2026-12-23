@@ -2,7 +2,7 @@
 
 <img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
 
-**DSP Core 0.2** — development snapshot, 2026-12-23.
+**Desktop Audition 0.3** — development snapshot, 2026-12-23.
 
 ## Objective
 A standalone toy: press and hold any of six physical buttons, record mono audio,
@@ -19,7 +19,9 @@ design must be verified before wiring. Battery regulator not yet ordered.
 - dsp: allocation-free, rate-aware C++ DSP core with 12 effect descriptors,
   automatic trim, band-limited sample-rate conversion, PCM16 conversion,
   cancellation and per-node timing hooks. See [DSP Core 0.2](docs/DSP_CORE.md).
-- tests: host tests for DSP, trim, resampling, PCM, cancellation, validation and timing across supported rates; this is *not* an ESP benchmark.
+- desktop: native command-line WAV audition renderer, including JSON module catalog and host timing. See [Desktop Audition](docs/DESKTOP_AUDITION.md).
+- tools: preset bank adapter for the native renderer.
+- tests: host DSP and WAV/CLI integration tests; this is *not* an ESP benchmark.
 - firmware: ESP-IDF bootstrap probe, deliberately no GPIO or audio outputs.
   ESP-IDF target build and hardware tests are pending.
 - docs: Windows UI plan, firmware roadmap, serial protocol draft, example presets, detailed DSP roadmap.
@@ -28,6 +30,10 @@ design must be verified before wiring. Battery regulator not yet ordered.
 ## Current design decisions
 
 Compact PCM storage, float32 DSP, selectable internal sample rate (24 kHz default target), automatic silence trimming, and a 1 s release-to-playback latency target. No ESP-side benchmarks yet.
+
+## Desktop audition
+
+Build with a C++17 compiler (or CMake): see [Desktop Audition](docs/DESKTOP_AUDITION.md). Render a WAV using the same DSP core as the intended ESP firmware. No device needed. Native Windows compilation and physical audio are still unverified.
 
 ## Windows development setup
 1. Install ESP-IDF for Windows from the official Espressif installation path,

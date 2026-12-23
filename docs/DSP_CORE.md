@@ -11,7 +11,7 @@ unverified. The firmware remains a bring-up probe, not the soundbox firmware.
   caller-owned workspace). No heap allocation in engine. The prototype
   quality is measured on synthetic host fixtures, not a fully characterized
   SRC or an on-device performance guarantee. Separate non-overlapping
-  float buffers required; in/out sizes preflighted. Rate node is lightweight
+  float buffers required; in/out sizes preflighted. Desktop import also permits 8–192 kHz source rates (maximum 6:1 per SRC pass), including non-native 44.1 kHz; see the desktop renderer. Rate node is lightweight
   linear varispeed, NOT the anti-aliased SRC and can alias at fast ratios.
 - Filter frequencies bounded below Nyquist; delay times computed in ms using
   the current rate. Work buffers preallocated by caller.

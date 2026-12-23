@@ -220,7 +220,10 @@ Status trim(Buffer& x,const TrimConfig& c,TrimResult& result,const Hooks& h) noe
     return Status::Ok;
 }
 Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace& work,const Hooks& h) noexcept {
-    if(!valid(in)||!valid(out)||!supported_rate(target)||overlap(in,out)) return Status::Invalid;
+    // Import may use non-native rates (e.g. 44.1 kHz). Chain processing is still
+    // restricted to supported_rate(); only SRC accepts arbitrary source rates.
+    if(!in.data||in.count>in.capacity||in.capacity>max_buffer_samples||in.rate<8000||in.rate>192000||
+       !valid(out)||!supported_rate(target)||overlap(in,out)||in.rate>6u*target||target>6u*in.rate) return Status::Invalid;
     // Integer calculation gives a deterministic rounded-up output length.
     const std::size_t n=(static_cast<uint64_t>(in.count)*target+in.rate-1)/in.rate;
     if(n>out.capacity) return Status::CapacityExceeded;
