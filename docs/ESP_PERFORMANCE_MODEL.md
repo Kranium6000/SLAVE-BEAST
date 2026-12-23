@@ -48,3 +48,7 @@ Active lanes are charged extra hypothetical per-sample costs plus control-tick c
 - Fit per-node and SRC costs from those measurements. Use this calibrated
   estimator for editor budget feedback, retaining recording duration and
   sample-rate controls. Never label uncalibrated scenarios as device timings.
+
+## FFT extension (0.10, model v4)
+
+Actual forward and inverse FFT counts and FFT size feed butterfly estimates (N/2 * log2(N) per transform). Frame work and initialization are charged separately. Cycle coefficients are hypothetical, not measured on ESP hardware.

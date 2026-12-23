@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SlaveBeastDesktop VERSION 0.9.0 LANGUAGES CXX)
+project(SlaveBeastDesktop VERSION 0.10.0 LANGUAGES CXX)
 
 add_library(slavebeast_dsp STATIC dsp/engine.cpp)
 target_include_directories(slavebeast_dsp PUBLIC dsp)

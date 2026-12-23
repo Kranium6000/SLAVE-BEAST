@@ -46,7 +46,7 @@ def read_output(path):
 
 def main():
     catalog = invoke("--list-json")
-    assert len(catalog["modules"]) == 47 and len(catalog["rates"]) == 6
+    assert len(catalog["modules"]) == 51 and len(catalog["rates"]) == 6
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         wav = d / "input.wav"

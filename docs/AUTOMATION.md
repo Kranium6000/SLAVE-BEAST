@@ -106,3 +106,7 @@ For long command lines the editor writes a temporary --mod-file sidecar
 (lines: zero-based-node-index|modulation-spec) owned by the render directory.
 It is passed after all --fx arguments. Native metadata/validation is the
 final authority. Device firmware remains a bring-up probe.
+
+## Spectral extension (0.10)
+
+48 total modulation targets. The six new spectral targets evaluate per STFT synthesis frame, rather than at time-domain control ticks. See [SPECTRAL.md](SPECTRAL.md).

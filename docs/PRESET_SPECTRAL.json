@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id": 0, "name": "Original", "processingSampleRate": 48000, "chain": []},
+    {"id": 1, "name": "Abyss", "processingSampleRate": 16000, "chain": [
+      {"type":"crop","start":0,"end":0.25},
+      {"type":"paulStretch","ratio":6,"windowMs":230,"smear":0.3,"modulation":{
+        "smear":{"source":"envelope","from":0,"to":0.85,"points":[[0,0],[1,1]]}
+      }},
+      {"type":"fade","fadeInMs":60,"fadeOutMs":180}
+    ]},
+    {"id": 2, "name": "Frozen Soul", "processingSampleRate": 24000, "chain": [
+      {"type":"spectralFreeze","position":0.47,"windowMs":170,"durationSeconds":3},
+      {"type":"chorus","frequencyHz":0.6,"depthMs":5,"mix":0.35},
+      {"type":"reverb","size":1.4,"decaySeconds":1.8,"mix":0.4}
+    ]},
+    {"id": 3, "name": "Rotting Voice", "processingSampleRate": 16000, "chain": [
+      {"type":"spectralSmear","decayMs":650,"windowMs":60,"mix":0.7,"modulation":{
+        "decayMs":{"source":"sine","from":160,"to":850,"frequencyHz":0.6}
+      }},
+      {"type":"ring","frequencyHz":27,"mix":0.4}
+    ]},
+    {"id": 4, "name": "Throat Warp", "processingSampleRate": 24000, "chain": [
+      {"type":"formantShift","semitones":-5,"windowMs":90,"mix":1,"modulation":{
+        "semitones":{"source":"envelope","from":-10,"to":8,"curve":"smooth","points":[[0,0],[0.65,0.2],[1,1]]}
+      }},
+      {"type":"waveshape","drive":2,"mix":0.25}
+    ]},
+    {"id": 5, "name": "Crystal Memory", "processingSampleRate": 16000, "chain": [
+      {"type":"spectralFreeze","position":0.5,"windowMs":100,"durationSeconds":4,"modulation":{
+        "position":{"source":"randomSmooth","from":0.1,"to":0.9,"frequencyHz":1.2,"seed":9}
+      }},
+      {"type":"spectralSmear","decayMs":420,"windowMs":80,"mix":0.6},
+      {"type":"fade","fadeInMs":40,"fadeOutMs":180}
+    ]}
+  ],
+  "maxRecordingSeconds": 8,
+  "maxOutputSeconds": 16,
+  "latencyBudgetMs": 1000,
+  "captureSampleRate": 48000
+}

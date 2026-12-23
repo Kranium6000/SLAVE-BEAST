@@ -1,4 +1,5 @@
 #include "../dsp/engine.hpp"
+#include "../dsp/fft.hpp"
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -52,7 +53,7 @@ void core(){
 }
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==47);
+    assert(n==51);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
@@ -218,6 +219,7 @@ void expanded_tests(unsigned rate){
     // Exercise every new module at default and both parameter extremes.
     for(std::size_t k=17;k<count;++k){
         const auto& d=ds[k];
+        if(d.category==std::string("spectral"))continue; // dedicated preflight tests below
         for(int variant=-1;variant<=static_cast<int>(2*d.parameterCount);++variant){
             float p[3]={};
             for(unsigned j=0;j<d.parameterCount;++j){
@@ -343,6 +345,7 @@ void modulation_tests(unsigned rate){
     std::size_t dc=0;const auto* ds=descriptors(dc);unsigned targets=0;
     for(std::size_t j=0;j<dc;++j){
         const auto& d=ds[j];
+        if(d.category==std::string("spectral"))continue;
         for(unsigned k=0;k<d.parameterCount;++k){
             if(!modulatable(d.kind,k))continue;
             ++targets;
@@ -417,6 +420,124 @@ void modulation_tests(unsigned rate){
     assert(process(one.audio,none,&single,1)==Status::Ok&&one.samples[0]==.25f);
     Fixture empty(rate,0,1);assert(process(empty.audio,none,&single,1)==Status::Ok&&empty.audio.count==0);
 }
+void fft_tests(){
+    // Complex DFT comparison, round-trip and normalization.
+    constexpr unsigned size=16;float roots[size]{},z[2*size]{},original[2*size]{};
+    fft::Plan plan{size,roots};
+    assert(plan.prepare()==Status::Ok);
+    for(unsigned i=0;i<2*size;++i)z[i]=original[i]=.2f*std::sin(.83f*i)+.1f*std::cos(.42f*i);
+    assert(plan.transform(z,false)==Status::Ok);
+    for(unsigned k=0;k<size;++k){
+        double re=0,im=0;
+        for(unsigned j=0;j<size;++j){
+            const double p=-6.283185307179586*j*k/size,c=std::cos(p),s=std::sin(p);
+            re+=original[2*j]*c-original[2*j+1]*s;im+=original[2*j]*s+original[2*j+1]*c;
+        }
+        assert(std::abs(z[2*k]-re)<1e-5&&std::abs(z[2*k+1]-im)<1e-5);
+    }
+    assert(plan.transform(z,true)==Status::Ok);
+    for(unsigned i=0;i<2*size;++i)assert(std::abs(z[i]-original[i])<1e-6);
+    fft::Plan bad{15,roots};assert(bad.prepare()==Status::Invalid);
+    // Large FFT round-trip (complex input) exercises all radix stages.
+    for(unsigned n:{256u,1024u,4096u,8192u}){
+        std::vector<float> r(n),x(n*2),o(n*2);
+        fft::Plan p{n,r.data()};assert(p.prepare()==Status::Ok);
+        for(unsigned i=0;i<2*n;++i)x[i]=o[i]=.2f*std::sin(.063f*i)+.2f*std::cos(.79f*i);
+        assert(p.transform(x.data(),false)==Status::Ok&&p.transform(x.data(),true)==Status::Ok);
+        for(unsigned i=0;i<2*n;++i)assert(std::abs(x[i]-o[i])<2e-6);
+    }
+}
+void fft_node(void* p,const NodeMetrics& m){*static_cast<NodeMetrics*>(p)=m;}
+float harmonic(const Buffer& b,float hz,std::size_t start,std::size_t end){
+    double re=0,im=0;
+    for(std::size_t i=start;i<end;++i){const double phase=6.283185307179586*hz*i/b.rate;
+        re+=b.data[i]*std::cos(phase);im+=b.data[i]*std::sin(phase);}
+    return static_cast<float>(std::hypot(re,im)*2/(end-start));
+}
+void spectral_tests(unsigned rate){
+    const std::size_t n=rate/4;
+    // Preflight exact scratch, including FFT buffers and output expansions.
+    // Exercise defaults and each parameter extreme independently.
+    std::size_t dc=0;const auto* ds=descriptors(dc);unsigned targets=0;
+    for(std::size_t j=0;j<dc;++j){
+        const auto& d=ds[j];if(std::string(d.category)!="spectral")continue;
+        for(int variant=-1;variant<9;++variant){
+            float v[3]={};ModLane mod{};
+            for(unsigned k=0;k<3;++k){
+                const auto& p=d.parameters[k];v[k]=p.initial;
+                if(variant>=0&&variant<6&&static_cast<unsigned>(variant/2)==k)v[k]=(variant&1)?p.maximum:p.minimum;
+            }
+            Effect e{d.kind,v[0],v[1],v[2]};
+            if(variant>=6){const unsigned k=variant-6;if(!modulatable(d.kind,k))continue;
+                ++targets;mod=ramp(k,d.parameters[k].minimum,d.parameters[k].maximum);e.modulation=&mod;e.modulationCount=1;}
+            const auto capacity=rate*13u;
+            const auto length=e.kind==Kind::PaulStretch&&e.a>32?rate/8:n;
+            ChainPlan plan{};assert(plan_chain(length,capacity,rate,&e,1,plan)==Status::Ok);
+            std::vector<float> a(plan.peakSamples),scratch(std::max<std::size_t>(1,plan.scratchSamples));
+            Buffer x{a.data(),length,a.size(),rate},s{scratch.data(),0,plan.scratchSamples,rate};tone(x,440);
+            NodeMetrics m{};Hooks hooks{&m,nullptr,nullptr,fft_node};
+            assert(process(x,s,&e,1,hooks)==Status::Ok&&x.count==plan.outputSamples);
+            assert(m.scratchSamples==plan.scratchSamples);
+            if(m.fftSize){
+                assert(m.fftSize>=256&&m.fftSize<=8192&&m.fftInverseFrames>0&&m.fftForwardFrames>0);
+                assert(m.fftInverseFrames==(x.count-1+m.fftSize/2-1)/(m.fftSize/2)+1);
+                if(e.kind==Kind::SpectralFreeze&&!e.modulationCount)assert(m.fftForwardFrames==1);
+            }
+            for(std::size_t i=0;i<x.count;++i)assert(std::isfinite(a[i]));
+        }
+    }
+    assert(targets==6);
+    // Identity STFT reconstruction through the active formant path with
+    // an automation lane whose endpoints span zero but whose envelope is .5.
+    Fixture id(rate,rate/2,rate*6);tone(id.audio,731,.25f);
+    const auto orig=id.samples;
+    auto zero=ramp(0,-12,12);zero.points[0].value=zero.points[1].value=.5f;
+    const Effect unity{Kind::FormantShift,-4,80,1,false,&zero,1};
+    assert(process(id.audio,id.scratch,&unity,1)==Status::Ok);
+    for(std::size_t i=0;i<id.audio.count;++i)assert(std::abs(id.samples[i]-orig[i])<3e-6f);
+    // Paulstretch random phase preserves duration ratio, spectral energy and determinism.
+    Fixture p(rate,n,rate*6),q(rate,n,rate*6);tone(p.audio,440);tone(q.audio,440);
+    const Effect stretch{Kind::PaulStretch,3,100,0};
+    assert(process(p.audio,p.scratch,&stretch,1)==Status::Ok&&p.audio.count==3*n);
+    assert(process(q.audio,q.scratch,&stretch,1)==Status::Ok&&p.samples==q.samples);
+    assert(rms(p.audio,n/2,2*n)>.01f);
+    // Fixed spectral freeze does not allocate another full copy or analyze per frame.
+    const Effect freeze{Kind::SpectralFreeze,.5f,55,1};
+    ChainPlan s1{},s2{};
+    assert(plan_chain(n,rate*3,rate,&freeze,1,s1)==Status::Ok);
+    assert(plan_chain(rate*2,rate*3,rate,&freeze,1,s2)==Status::Ok&&s1.scratchSamples==s2.scratchSamples);
+    Fixture f(rate,rate,rate*6);tone(f.audio,440);NodeMetrics fm{};Hooks fh{&fm,nullptr,nullptr,fft_node};
+    assert(process(f.audio,f.scratch,&freeze,1,fh)==Status::Ok&&f.audio.count==rate);
+    assert(fm.fftForwardFrames==1&&fm.fftInverseFrames>1&&rms(f.audio,rate/4,rate*3/4)>.01f);
+    // Time-smear carries magnitude energy into the shared silence window.
+    Fixture smeared(rate,n,rate*6);tone(smeared.audio,440);
+    Effect sm{Kind::SpectralSmear,900,60,1};TailResult t{};
+    assert(process(smeared.audio,smeared.scratch,&sm,1,{},{},&t)==Status::Ok&&t.paddedSamples==rate);
+    assert(rms(smeared.audio,n+rate/8,n+rate/3)>.001f);
+    // Formant warp changes the harmonic envelope without moving harmonic locations.
+    Fixture voice(rate,rate,rate*6);
+    for(std::size_t i=0;i<rate;++i)voice.samples[i]=.16f*std::sin(tau*600*i/rate)+.035f*std::sin(tau*1200*i/rate);
+    const Effect up{Kind::FormantShift,12,100,1};
+    assert(process(voice.audio,voice.scratch,&up,1)==Status::Ok);
+    const auto low=harmonic(voice.audio,600,rate/4,rate*3/4),high=harmonic(voice.audio,1200,rate/4,rate*3/4);
+    assert(high>low&&high>.02f);
+    // Reject insufficient scratch and cap before touching samples.
+    Fixture tiny(rate,n,n);tone(tiny.audio,440);const auto original=tiny.samples;
+    assert(process(tiny.audio,tiny.scratch,&stretch,1)==Status::CapacityExceeded&&tiny.samples==original);
+    // No FFT for silence of zero length, disabled, or exact neutral formant.
+    Fixture empty(rate,0,1);NodeMetrics em{};Hooks eh{&em,nullptr,nullptr,fft_node};
+    assert(process(empty.audio,empty.scratch,&stretch,1,eh)==Status::Ok&&empty.audio.count==0&&em.fftSize==0);
+    Effect neutral{Kind::FormantShift,0,100,1};
+    assert(process(tiny.audio,tiny.scratch,&neutral,1)==Status::Ok&&tiny.samples==original);
+    // A one-sample clip and modulation follower remain finite.
+    auto follower=ramp(0,0,1);follower.source=ModSource::Follower;follower.pointCount=0;
+    const Effect follow{Kind::SpectralFreeze,.5f,30,.1f,false,&follower,1};
+    ChainPlan onePlan{};assert(plan_chain(1,rate,rate,&follow,1,onePlan)==Status::Ok);
+    std::vector<float> a(rate,.25f),w(onePlan.scratchSamples);
+    Buffer one{a.data(),1,a.size(),rate},scratch{w.data(),0,w.size(),rate};
+    assert(process(one,scratch,&follow,1)==Status::Ok&&one.count==rate/10);
+    for(std::size_t i=0;i<one.count;++i)assert(std::isfinite(a[i]));
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
@@ -486,8 +607,8 @@ void bench(unsigned rate){
 }
 }
 int main(){
-    core();registry_test();conversion();hooks_test();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);}
+    core();registry_test();conversion();hooks_test();fft_tests();
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

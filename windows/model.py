@@ -25,9 +25,18 @@ def find_renderer():
 def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
-    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular") and data.get("automation")):
-        raise ValueError("Rebuild slave-beast-render: editor 0.9 requires the automation-enabled DSP renderer.")
+    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular") and data.get("automation") and data.get("spectral")):
+        raise ValueError("Rebuild slave-beast-render: editor 0.10 requires the spectral DSP renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
+
+
+def fft_window_samples(window_ms, rate):
+    """Match native nearest-power-of-two sizing (bounded 256..8192)."""
+    want=int(window_ms*rate/1000+.5)
+    size=256
+    while size<8192 and want>size+size//2:
+        size*=2
+    return size
 
 
 def bounds(parameter, rate, node=None):

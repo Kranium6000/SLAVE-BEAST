@@ -28,6 +28,7 @@ GROUPS = [
     ("compressor", (55, 110, 220)),
     ("reverb", (100, 200, 400)),
     ("timeStretch pitchShift grainCloud grainFreeze", (80, 160, 320)),
+    ("paulStretch spectralFreeze spectralSmear formantShift", (12,24,48)),
 ]
 NODE_COST = {name: cost for names, cost in GROUPS for name in names.split()}
 PROFILES = ("fast", "middle", "slow")
@@ -47,6 +48,7 @@ def estimate(m, *, trim=True, clock=CLOCK):
     taps = 64 * (prep + out) if rate != 48000 else 0
     tables = int(rate != 48000 and prep > 0) + int(rate != 48000 and out > 0)
     phases = ((rate // math.gcd(rate, 48000)) if prep else 0) + ((48000 // math.gcd(rate, 48000)) if out else 0) if rate != 48000 else 0
+    fft_butterflies=sum((node.get("fftForwardFrames",0)+node.get("fftInverseFrames",0))*(node["fftSize"]//2)*int(math.log2(node["fftSize"])) for node in m["nodes"] if node.get("fftSize",0))
     result = {}
     for i, profile in enumerate(PROFILES):
         scan = (5, 10, 20)[i]
@@ -71,7 +73,19 @@ def estimate(m, *, trim=True, clock=CLOCK):
             cycles = count * NODE_COST[name][i] + 2048 * (i+1)
             cycles += node["scratchSamples"] * copy
             lanes=node.get("modulationLanes",0)
-            if lanes:
+            fft_size=node.get("fftSize",0)
+            if fft_size:
+                forward=node["fftForwardFrames"]
+                inverse=node["fftInverseFrames"]
+                butterflies=(forward+inverse)*(fft_size//2)*int(math.log2(fft_size))
+                # Assumptions only: complex butterflies, bit reversal/window/
+                # magnitude and bin ops, plus one-time trig table preparation.
+                cycles += butterflies*(18,36,72)[i]
+                cycles += fft_size*(forward+inverse)*(18,36,80)[i]
+                cycles += fft_size*(200,500,1000)[i]
+                cycles += inverse*lanes*(250,500,1000)[i]
+                if lanes:cycles+=count*(8,16,32)[i] # optional follower scan
+            elif lanes:
                 cycles += count*lanes*(18,36,72)[i]
                 cycles += math.ceil(count/max(1,rate//1000))*lanes*(250,500,1000)[i]
             nodes.append({"id": name, "ms": cycles / clock * 1000})
@@ -91,9 +105,9 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "kernel": 64*64*4+16,
         "automationLanes": sum(node.get("modulationLanes",0) for node in m["nodes"])*172,
     }
-    return {"model": "uncalibrated-scenarios-v3", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v4", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
-            "srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
+            "fftButterflies": fft_butterflies,"srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
             "bufferBytes": memory, "bufferBytesTotal": sum(memory.values())}
 
 

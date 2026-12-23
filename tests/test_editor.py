@@ -16,7 +16,7 @@ import capture
 renderer = str(Path(sys.argv[1]).resolve())
 rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-assert len(bank["buttons"]) == 6 and len(modules) == 47
+assert len(bank["buttons"]) == 6 and len(modules) == 51
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
 for log in (True, False):
@@ -124,6 +124,18 @@ with tempfile.TemporaryDirectory() as tmp:
         data=json.loads(m.read_text())
         assert data["outputSamples"]>0 and data["outputEnvelope"]
         assert sum(n["modulationLanes"] for n in data["nodes"])==sum(len(n.get("modulation",{})) for n in automation["buttons"][i]["chain"])
+    spectral=model.read_bank(model.ROOT/"docs"/"PRESET_SPECTRAL.json",rates,modules)
+    model.save_bank(folder/"spectral.json",spectral,rates,modules)
+    assert model.read_bank(folder/"spectral.json",rates,modules)==spectral
+    for i in range(6):
+        wet,m=folder/f"spectral-{i}.wav",folder/f"spectral-{i}.json"
+        subprocess.run(model.render_command(renderer,spectral,i,source,wet,m,dry=folder/f"spectral-{i}-dry.wav"),check=True,capture_output=True)
+        data=json.loads(m.read_text())
+        assert data["outputSamples"]>0 and data["outputEnvelope"]
+        ffts=[n for n in data["nodes"] if n.get("fftSize",0)]
+        assert bool(ffts)==(i!=0)
+        if i==2: assert ffts[0]["fftForwardFrames"]==1
+        if i==5: assert ffts[0]["fftForwardFrames"]>1
     # Long Windows command lines are compacted into an owned temporary sidecar.
     big=copy.deepcopy(automation)
     points=[[i/15,(i%3)/2] for i in range(16)]
@@ -143,4 +155,4 @@ with tempfile.TemporaryDirectory() as tmp:
     node["modulation"]["frequencyHz"]["to"]=10000
     assert model.clip_modulation(node,"frequencyHz",0,3920)==1
     assert node["modulation"]["frequencyHz"]["to"]==3920
-print("Editor model and all five six-preset banks passed")
+print("Editor model and all six six-preset banks passed")

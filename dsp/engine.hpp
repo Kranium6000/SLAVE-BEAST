@@ -11,7 +11,7 @@ constexpr float max_samples_peak = 1.0f;
 
 enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong, HardClip, Bitcrusher, RateReduce, Wavefolder, Rectifier, Slew,
     Chebyshev, Bias, Bandpass, Notch, LowShelf, HighShelf, DCBlock, Tremolo,
-    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade, TimeStretch, PitchShift, GrainCloud, GrainFreeze };
+    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade, TimeStretch, PitchShift, GrainCloud, GrainFreeze, PaulStretch, SpectralFreeze, SpectralSmear, FormantShift };
 // Caller-owned, optional lanes; no allocations or per-effect lane storage when static.
 // Absolute output range in native parameter units (from/to may be inverted).
 enum class ModSource { Envelope, Sine, Triangle, Saw, Square, RandomHold, RandomSmooth, Follower };
@@ -36,7 +36,7 @@ struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned r
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
 struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; bool integer = false; };
 struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[3]; bool changesLength; bool wholeBuffer; };
-struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; std::size_t scratchSamples = 0; };
+struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; std::size_t scratchSamples = 0; unsigned fftSize = 0; std::size_t fftForwardFrames = 0, fftInverseFrames = 0; };
 struct Hooks {
     void* user = nullptr;
     bool (*cancelled)(void*) = nullptr;
@@ -66,7 +66,7 @@ const Descriptor* descriptors(std::size_t& count) noexcept;
 const char* name(Kind k) noexcept;
 // The catalog exposes only genuinely supported dynamic parameters.
 bool modulatable(Kind kind,unsigned parameter) noexcept;
-// Fixed node-local reusable scratch; granular nodes additionally copy their actual input.
+// Fixed node-local reusable scratch; granular/spectral nodes may additionally copy their input.
 std::size_t workspace_samples(const Effect& effect, unsigned rate) noexcept;
 struct ChainPlan { std::size_t peakSamples=0, scratchSamples=0, outputSamples=0, tailSamples=0, requestedTailSamples=0; };
 // No audio memory access. Shared by the renderer and process(), usable on ESP.

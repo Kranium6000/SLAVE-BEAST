@@ -37,4 +37,17 @@ with tempfile.TemporaryDirectory() as tmp:
         m2["timingMs"] = {"total": 999999}
         assert r == estimate(m2, trim=False)
         assert estimate(m)["scenarios"]["middle"]["ms"] > times[1]
+        previous=0
+        for duration in (1,2):
+            cmd=[renderer,str(d/"in.wav"),str(d/"out.wav"),"--rate",str(rate),
+                 "--no-trim","--fx",f"spectralFreeze:position=0.5,windowMs=80,durationSeconds={duration}","--overwrite"]
+            m=json.loads(subprocess.check_output(cmd,text=True))
+            n=m["nodes"][0]
+            N=n["fftSize"]
+            assert N>=256 and N&(N-1)==0 and n["fftForwardFrames"]==1
+            r=estimate(m,trim=False)
+            assert r["fftButterflies"]==(N//2)*(N.bit_length()-1)*(n["fftForwardFrames"]+n["fftInverseFrames"])
+            time=r["scenarios"]["middle"]["ms"]
+            assert time>previous
+            previous=time
 print("ESP scenario accounting: all six sample rates passed.")

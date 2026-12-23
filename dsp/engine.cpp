@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "fft.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -55,7 +56,11 @@ constexpr Descriptor registry[] = {
     {Kind::TimeStretch,"timeStretch","granular",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"grainMs","ms",10,200,40,false},{"pitchRatio","x",0.5f,2,1,false}},true,true},
     {Kind::PitchShift,"pitchShift","granular",1,3,{{"semitones","st",-12,12,-5,false},{"grainMs","ms",10,200,40,false},{"mix","ratio",0,1,1,false}},false,true},
     {Kind::GrainCloud,"grainCloud","granular",1,3,{{"spreadMs","ms",0,1000,120,false},{"grainMs","ms",10,200,65,false},{"pitchRatio","x",0.5f,2,0.8f,false}},false,true},
-    {Kind::GrainFreeze,"grainFreeze","granular",1,3,{{"position","ratio",0,1,0.5f,false},{"grainMs","ms",10,200,80,false},{"durationSeconds","s",0.1f,3,1.5f,false}},true,true}
+    {Kind::GrainFreeze,"grainFreeze","granular",1,3,{{"position","ratio",0,1,0.5f,false},{"grainMs","ms",10,200,80,false},{"durationSeconds","s",0.1f,3,1.5f,false}},true,true},
+    {Kind::PaulStretch,"paulStretch","spectral",1,3,{{"ratio","x",1,64,2,false},{"windowMs","ms",20,350,160,false},{"smear","ratio",0,1,0.2f,false}},true,true},
+    {Kind::SpectralFreeze,"spectralFreeze","spectral",1,3,{{"position","ratio",0,1,0.5f,false},{"windowMs","ms",20,350,140,false},{"durationSeconds","s",0.1f,12,3,false}},true,true},
+    {Kind::SpectralSmear,"spectralSmear","spectral",1,3,{{"decayMs","ms",10,2000,240,false},{"windowMs","ms",20,350,55,false},{"mix","ratio",0,1,0.7f,false}},true,true},
+    {Kind::FormantShift,"formantShift","spectral",1,3,{{"semitones","st",-12,12,-4,false},{"windowMs","ms",20,350,85,false},{"mix","ratio",0,1,1,false}},false,true}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -222,8 +227,43 @@ bool granular(Effect e) noexcept {
            (e.kind==Kind::PitchShift&&e.a!=0&&e.c!=0) ||
            (e.kind==Kind::GrainCloud&&(e.a!=0||e.c!=1)) || e.kind==Kind::GrainFreeze;
 }
+bool active_parameter(Effect e,unsigned p,float base) noexcept {
+    for(unsigned j=0;j<e.modulationCount;++j)if(e.modulation[j].parameter==p)
+        return e.modulation[j].from!=0||e.modulation[j].to!=0;
+    return base!=0;
+}
+bool spectral_kind(Kind k) noexcept {
+    return k==Kind::PaulStretch||k==Kind::SpectralFreeze||k==Kind::SpectralSmear||k==Kind::FormantShift;
+}
+bool spectral(Effect e) noexcept {
+    return e.kind==Kind::PaulStretch||e.kind==Kind::SpectralFreeze||
+        (e.kind==Kind::SpectralSmear&&active_parameter(e,2,e.c))||
+        (e.kind==Kind::FormantShift&&active_parameter(e,0,e.a)&&active_parameter(e,2,e.c));
+}
+unsigned fft_size(Effect e,unsigned rate) noexcept {
+    const auto want=samples_ms(e.b,rate);
+    unsigned n=256;
+    while(n<8192&&want>n+n/2)n*=2;
+    return n;
+}
+bool spectral_copy(Effect e) noexcept {
+    // A fixed freeze spectrum is analyzed once before overwriting the take.
+    return e.kind!=Kind::SpectralFreeze||e.modulationCount!=0;
+}
+std::size_t spectral_workspace(Effect e,unsigned rate,std::size_t input) noexcept {
+    const auto n=fft_size(e,rate),bins=n/2+1;
+    return (spectral_copy(e)?input:0)+4*n+bins+
+           (e.kind==Kind::SpectralSmear||e.kind==Kind::FormantShift?bins:0)+
+           (e.kind==Kind::FormantShift?bins+1:0);
+}
+std::size_t spectral_length(Effect e,unsigned rate,std::size_t n) noexcept {
+    if(!n)return 0;
+    if(e.kind==Kind::PaulStretch)return static_cast<std::size_t>(std::ceil(n*static_cast<double>(e.a)));
+    if(e.kind==Kind::SpectralFreeze)return samples_ms(e.c*1000.f,rate);
+    return n;
+}
 std::size_t required_workspace(Effect e,unsigned rate,std::size_t n) noexcept {
-    return n ? (granular(e)?n:local_workspace(e,rate)) : 0;
+    return n ? (spectral(e)?spectral_workspace(e,rate,n):granular(e)?n:local_workspace(e,rate)) : 0;
 }
 std::size_t grain_length(Effect e,unsigned rate,std::size_t n) noexcept {
     if(!n)return 0;
@@ -375,10 +415,166 @@ template<class F> Status mod_transform(Buffer& x,Effect e,const Hooks& h,F&& run
     ModRuntime mod(e,x.rate,x.count);
     return transform(x,h,[&](float v,std::size_t i){return run(v,i,mod.at(i,v),mod.tick);});
 }
-bool active_parameter(Effect e,unsigned p,float base) noexcept {
-    for(unsigned j=0;j<e.modulationCount;++j)if(e.modulation[j].parameter==p)
-        return e.modulation[j].from!=0||e.modulation[j].to!=0;
-    return base!=0;
+// STFT controls are evaluated on synthesis frames. For length-changing
+// nodes the envelope uses normalized OUTPUT time; a follower scans input
+// monotonically, independently of the selected freeze position.
+struct FrameMod {
+    Effect values;ModState states[3]{};
+    unsigned rate;std::size_t inLength,outLength,previous=0;
+    bool follower=false;
+    FrameMod(Effect e,unsigned r,std::size_t n,std::size_t out) noexcept:values(e),rate(r),inLength(n),outLength(out){
+        for(unsigned j=0;j<e.modulationCount;++j){
+            states[j].lane=&e.modulation[j];
+            if(states[j].lane->source==ModSource::Follower)follower=true;
+        }
+    }
+    bool at(std::size_t center,const float* input,const Hooks& h) noexcept {
+        center=std::min(center,outLength-1);
+        float level=0;
+        if(follower){
+            const auto mapped=outLength>1?static_cast<std::size_t>((static_cast<uint64_t>(center)*(inLength-1))/(outLength-1)):0;
+            const auto from=outLength>1?static_cast<std::size_t>((static_cast<uint64_t>(previous)*(inLength-1))/(outLength-1)):0;
+            for(std::size_t i=from;i<=mapped;++i){
+                if(checkpoint(h,i))return false;
+                level+=std::min(1.f,std::abs(input[i]));
+            }
+            level/=static_cast<float>(mapped-from+1);
+        }
+        for(unsigned j=0;j<values.modulationCount;++j){
+            auto& s=states[j];const auto& m=*s.lane;
+            if(m.source==ModSource::Follower){
+                const float dt=static_cast<float>(std::max<std::size_t>(1,center-previous))*1000.f/rate;
+                const float coeff=std::exp(-dt/(level>s.env?m.attackMs:m.releaseMs));
+                s.env=level+coeff*(s.env-level);
+            }
+            const float v=s.evaluate(center,outLength,rate);
+            if(m.parameter==0)values.a=v;else if(m.parameter==1)values.b=v;else values.c=v;
+        }
+        previous=center;return true;
+    }
+};
+struct SpectralStats {unsigned size=0;std::size_t forward=0,inverse=0;};
+Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,SpectralStats& stats) noexcept {
+    const auto input=x.count;
+    if(!input||!spectral(e))return Status::Ok;
+    const auto out=spectral_length(e,x.rate,input);
+    const unsigned n=fft_size(e,x.rate),hop=n/2,bins=hop+1;
+    stats.size=n;
+    const bool copy=spectral_copy(e),random=e.kind==Kind::PaulStretch||e.kind==Kind::SpectralFreeze;
+    const bool smear=e.kind==Kind::SpectralSmear,formant=e.kind==Kind::FormantShift;
+    float* src=copy?scratch.data:x.data;
+    float* z=scratch.data+(copy?input:0);
+    float* roots=z+2*n,*window=roots+n,*mag=window+n;
+    float* aux=smear||formant?mag+bins:nullptr;
+    float* prefix=formant?aux+bins:nullptr;
+    fft::Plan fft{n,roots};
+    auto rc=fft.prepare(h);if(rc!=Status::Ok)return rc;
+    for(unsigned j=0;j<n;++j){
+        if(checkpoint(h,j))return Status::Cancelled;
+        window[j]=std::sin(pi*j/n); // periodic sqrt Hann, 50% overlap
+    }
+    if(copy)for(std::size_t i=0;i<input;++i){
+        if(checkpoint(h,i))return Status::Cancelled;
+        src[i]=x.data[i];
+    }
+    if(smear)std::fill_n(aux,bins,0.f);
+    const auto analyze=[&](std::size_t center) noexcept {
+        for(unsigned j=0;j<n;++j){
+            const auto idx=static_cast<int64_t>(center)+j-hop;
+            z[2*j]=idx>=0&&static_cast<std::size_t>(idx)<input?src[idx]*window[j]:0.f;
+            z[2*j+1]=0;
+        }
+        auto rc=fft.transform(z,false,h);if(rc!=Status::Ok)return rc;
+        ++stats.forward;
+        for(unsigned k=0;k<bins;++k){
+            const float re=z[2*k],im=z[2*k+1];
+            mag[k]=std::sqrt(re*re+im*im);
+            if(!std::isfinite(mag[k]))return Status::NonFinite;
+        }
+        return Status::Ok;
+    };
+    std::size_t cached=static_cast<std::size_t>(-1);
+    if(!copy){
+        cached=static_cast<std::size_t>(std::round(e.a*(input-1)));
+        rc=analyze(cached);if(rc!=Status::Ok)return rc;
+    }
+    for(std::size_t i=0;i<out;++i){
+        if(checkpoint(h,i))return Status::Cancelled;
+        x.data[i]=0;
+    }
+    FrameMod mod(e,x.rate,input,out);
+    uint32_t seed=0x5beaf123u;
+    // Centered analysis frames ensure all output samples are covered,
+    // including the last partial hop. No extra output-sized weight buffer:
+    // two periodic Hann windows sum to unity at this overlap.
+    const std::size_t last=((out-1+hop-1)/hop)*hop;
+    for(std::size_t center=0;center<=last;center+=hop){
+        if(cancelled(h))return Status::Cancelled;
+        if(e.modulationCount&&!mod.at(center,src,h))return Status::Cancelled;
+        const auto& p=e.modulationCount?mod.values:e;
+        const auto analysis=e.kind==Kind::PaulStretch?static_cast<std::size_t>(std::round(center/e.a)):
+            e.kind==Kind::SpectralFreeze?static_cast<std::size_t>(std::round(p.a*(input-1))):center;
+        // Random-phase modes reuse magnitudes whenever the source center
+        // is unchanged. For smear/formant the original complex frame is needed.
+        if(!random||analysis!=cached){
+            rc=analyze(analysis);if(rc!=Status::Ok)return rc;cached=analysis;
+        }
+        if(formant&&p.a!=0&&p.c!=0){
+            // O(N) moving magnitude envelope via prefix sums. Warp the smooth
+            // envelope only, leaving fine spectral harmonic locations intact.
+            prefix[0]=0;
+            for(unsigned k=0;k<bins;++k)prefix[k+1]=prefix[k]+mag[k];
+            const unsigned radius=std::max(2u,static_cast<unsigned>(180.f*n/x.rate+.5f));
+            for(unsigned k=0;k<bins;++k){
+                const auto lo=k>radius?k-radius:0,hi=std::min(bins-1,k+radius);
+                aux[k]=(prefix[hi+1]-prefix[lo])/(hi-lo+1);
+            }
+        }
+        const float decay=smear?std::exp(-1000.f*hop/(p.a*x.rate)):0.f;
+        const float warp=formant?std::exp2(-p.a/12.f):1.f;
+        for(unsigned k=0;k<bins;++k){
+            float re=z[2*k],im=z[2*k+1],m=mag[k];
+            if(random){
+                if(e.kind==Kind::PaulStretch){
+                    const float smooth=(mag[k?k-1:k]+m+mag[std::min(k+1,bins-1)])/3;
+                    m=wet_mix(m,smooth,p.c);
+                }
+                fft.unit(random_next(seed),re,im);re*=m;im*=m;
+            }else if(smear){
+                aux[k]=std::max(m,aux[k]*decay);
+                const float desired=wet_mix(m,aux[k],p.c);
+                if(m>1e-12f){const float gain=desired/m;re*=gain;im*=gain;}
+                else if(desired>0){fft.unit(random_next(seed),re,im);re*=desired;im*=desired;}
+            }else if(formant&&p.a!=0&&p.c!=0){
+                const float at=k*warp;
+                // Out-of-band envelope is attenuated rather than clamped
+                // to the Nyquist endpoint.
+                const float target=at<=bins-1?interpolate(aux,bins,at):0.f;
+                const float gain=std::clamp(target/std::max(aux[k],1e-8f),.125f,8.f);
+                const float g=wet_mix(1.f,gain,p.c);re*=g;im*=g;
+            }
+            if(k==0||k==hop){
+                // DC/Nyquist bins of a real signal must be real. Preserve
+                // full magnitude under randomization by using a random sign.
+                if(random)re=std::copysign(m,re);
+                im=0;
+            }
+            z[2*k]=re;z[2*k+1]=im;
+            if(k&&k<hop){z[2*(n-k)]=re;z[2*(n-k)+1]=-im;}
+        }
+        rc=fft.transform(z,true,h);if(rc!=Status::Ok)return rc;
+        ++stats.inverse;
+        for(unsigned j=0;j<n;++j){
+            const auto idx=static_cast<int64_t>(center)+j-hop;
+            if(idx>=0&&static_cast<std::size_t>(idx)<out)x.data[idx]+=z[2*j]*window[j];
+        }
+    }
+    x.count=out;
+    if(random){
+        const auto fade=std::min(out/2,samples_ms(5,x.rate));
+        rc=edge_fades(x.data,out,fade,true,true,h);if(rc!=Status::Ok)return rc;
+    }
+    return check_finite(x,h);
 }
 Status apply_modulated(Buffer& x,Effect e,const Hooks& h) noexcept {
     const auto rate=x.rate;
@@ -465,7 +661,7 @@ Status apply_modulated(Buffer& x,Effect e,const Hooks& h) noexcept {
 }
 bool has_tail(Effect e) noexcept {
     return (e.kind==Kind::Echo&&active_parameter(e,1,e.b))||(e.kind==Kind::Comb&&e.c!=0)||
-           (e.kind==Kind::Diffusion&&e.c!=0)||(e.kind==Kind::Reverb&&e.c!=0);
+           (e.kind==Kind::Diffusion&&e.c!=0)||(e.kind==Kind::Reverb&&e.c!=0)||(e.kind==Kind::SpectralSmear&&active_parameter(e,2,e.c));
 }
 bool already_finite(Kind k) noexcept {
     // All map-based nodes check their output in-line. Permutations/copies,
@@ -481,7 +677,8 @@ bool already_finite(Kind k) noexcept {
     case Kind::Tremolo:case Kind::Chorus:case Kind::Vibrato:case Kind::Flanger:case Kind::Phaser:
     case Kind::Comb:case Kind::Diffusion:case Kind::Reverb:case Kind::Gate:case Kind::Compressor:
     case Kind::Limiter:case Kind::Transient:case Kind::Fade:
-    case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:return true;
+    case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:return true;
     }
     return false;
 }
@@ -788,6 +985,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             return v*(1+e.a*difference);
         });
     }
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:return Status::Invalid;
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
         return grain_render(x,s,e,h);
     case Kind::Fade: {
@@ -811,6 +1009,9 @@ bool modulatable(Kind k,unsigned p) noexcept {
     case Kind::PeakEq:case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf:
     case Kind::WaveShape:case Kind::HardClip:case Kind::Bitcrusher:case Kind::RateReduce:
     case Kind::Wavefolder:case Kind::Rectifier:case Kind::Slew:case Kind::Phaser:return true;
+    case Kind::PaulStretch:return p==2;
+    case Kind::SpectralFreeze:return p==0;
+    case Kind::SpectralSmear:case Kind::FormantShift:return p==0||p==2;
     default:return false;
     }
 }
@@ -821,7 +1022,7 @@ std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
     for(unsigned i=0;i<d->parameterCount;++i){
         const auto& p=d->parameters[i];if(!std::isfinite(v[i])||v[i]<p.minimum||v[i]>p.maximum)return 0;
     }
-    return local_workspace(e,rate);
+    return spectral_kind(e.kind)?spectral_workspace(e,rate,0):local_workspace(e,rate);
 }
 void peak_limit(Buffer x,float ceiling) noexcept {
     if(!valid(x)||!std::isfinite(ceiling)) return;
@@ -907,6 +1108,7 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
                 if(n>capacity) return Status::CapacityExceeded;
             }
             if(granular(e))n=grain_length(e,rate,n);
+            if(spectral(e))n=spectral_length(e,rate,n);
             if(n>capacity)return Status::CapacityExceeded;
             peak=std::max(peak,n);
         }
@@ -965,10 +1167,11 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             x.count+=padded; applied=padded;
         }
         const auto workspace=required_workspace(chain[j],x.rate,x.count);
-        rc=apply(x,s,chain[j],h);
-        if(rc==Status::Ok&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
+        SpectralStats fftStats{};
+        rc=spectral_kind(chain[j].kind)?spectral_render(x,s,chain[j],h,fftStats):apply(x,s,chain[j],h);
+        if(rc==Status::Ok&&!spectral_kind(chain[j].kind)&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
-        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace});
+        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse});
         if(rc!=Status::Ok) return rc;
     }
     // Fade the last part of the rendered take, bounded by inserted duration.

@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.9
+# SLAVE BEAST — Chain Editor 0.10
 
 Offline Windows editor. No ESP required.
 
@@ -12,7 +12,7 @@ py -3 -m pip install -r windows\requirements.txt
 ```
 
 WAV import and rendering work without that dependency. Build or **rebuild** the
-native renderer (version 0.9 required) in a Visual Studio Developer Command Prompt:
+native renderer (version 0.10 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
@@ -99,3 +99,7 @@ recording. Windows audition uses winsound. Non-Windows users can render/export
 but in-app playback is not supported. Device transfer and installer remain
 pending. Model, preview integration and capture-buffer tests have been run on
 Linux; interactive UI, real microphone and Windows playback are not yet verified.
+
+## Spectral (0.10)
+
+The shared catalog adds four spectral nodes and six modulation targets. The inspector displays the actual FFT window and frame rate; timing includes FFT passes. Load the spectral preset bank for examples. See [Spectral processing](../docs/SPECTRAL.md).

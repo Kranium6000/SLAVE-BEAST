@@ -157,3 +157,5 @@ pre-roll and reliable buffer fill. Benchmark before enabling aggressive modes.
 Gates A/B can proceed before hardware arrives. Do not assign GPIOs or enable a
 real speaker until exact board/module are confirmed. App editor need not wait
 for all effects; descriptors and versioning let new nodes appear automatically.
+
+**0.10 update:** Shared FFT/STFT, Paulstretch-inspired stretch, spectral freeze, spectral smear and approximate formant-envelope warp are implemented. Six additional frame-rate modulation targets. More advanced phase-vocoder/WSOLA and independent formant separation remain future work; see [SPECTRAL.md](SPECTRAL.md).

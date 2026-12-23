@@ -37,7 +37,8 @@ NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "tremolo":"Tremolo","chorus":"Chorus","vibrato":"Vibrato","flanger":"Flanger",
          "phaser":"Phaser","comb":"Comb","diffusion":"Diffusion","reverb":"Reverb",
          "gate":"Gate","compressor":"Compressor","limiter":"Limiter","transient":"Transient Shaper","fade":"Fade",
-         "timeStretch":"Granular Stretch","pitchShift":"Granular Pitch","grainCloud":"Grain Cloud","grainFreeze":"Grain Freeze"}
+         "timeStretch":"Granular Stretch","pitchShift":"Granular Pitch","grainCloud":"Grain Cloud","grainFreeze":"Grain Freeze",
+         "paulStretch":"Paulstretch","spectralFreeze":"Spectral Freeze","spectralSmear":"Spectral Smear","formantShift":"Formant Shift"}
 LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
           "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
@@ -48,7 +49,7 @@ LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay"
           "decaySeconds":"Decay","thresholdDb":"Threshold","attackMs":"Attack",
           "releaseMs":"Release","amount":"Amount","fadeInMs":"Fade in","fadeOutMs":"Fade out",
           "grainMs":"Grain length","pitchRatio":"Pitch ratio","semitones":"Semitones","spreadMs":"Position spread",
-          "position":"Source position","durationSeconds":"Duration"}
+          "position":"Source position","durationSeconds":"Duration","windowMs":"FFT window","smear":"Spectral blur","decayMs":"Decay"}
 
 
 def title(kind):
@@ -359,6 +360,8 @@ class Editor:
             scratch=max((node.get("scratchSamples",0) for node in metrics["nodes"]),default=0)
             if scratch:
                 text += f"  ·  Scratch {scratch*4/1024:.1f} KiB"
+            fft_frames=sum(n.get("fftForwardFrames",0)+n.get("fftInverseFrames",0) for n in metrics["nodes"])
+            if fft_frames:text+=f"\nFFT passes    {fft_frames}"
             if metrics.get("tailRequestedSamples",0):
                 text += f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
         self.timing.configure(text=text)
@@ -373,6 +376,7 @@ class Editor:
         self.refreshing = True
         self.parameter_controls = {}
         self.parameter_limits = {}
+        self.fft_info = None
         for widget in self.inspector.winfo_children():
             widget.destroy()
         self.refreshing = previous
@@ -430,6 +434,19 @@ class Editor:
                 ttk.Button(limits,text="Reroll",padding=(4,0),
                            command=self.reroll_seed).pack(side="right")
 
+        if module["category"]=="spectral":
+            self.fft_info=ttk.Label(self.inspector,style="Dim.TLabel",wraplength=275)
+            self.fft_info.pack(anchor="w",pady=(4,0))
+            self.update_fft_info()
+
+    def update_fft_info(self):
+        if self.fft_info is None or self.node_id is None:return
+        node=self.chain[self.node_id]
+        if "windowMs" not in node:return
+        rate=self.button["processingSampleRate"]
+        size=model.fft_window_samples(node["windowMs"],rate)
+        self.fft_info.configure(text=f"FFT {size} · {1000*size/rate:.1f} ms · {2*rate/size:.1f} frames/s")
+
     def edit_mod(self,key):
         if self.node_id is None or key not in self.parameter_controls:return
         p,_,_,lo,hi,_=self.parameter_controls[key]
@@ -481,6 +498,7 @@ class Editor:
                 iv.set(fmt(node["index"]))
                 ipos.set(model.slider_position(node["index"],ilo,ihi,ilog))
             self.invalidate()
+            if key=="windowMs":self.update_fft_info()
         var.set(fmt(node[key]))
         pos.set(model.slider_position(node[key],lo,hi,log))
         return True
