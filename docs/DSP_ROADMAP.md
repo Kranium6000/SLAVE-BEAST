@@ -163,3 +163,8 @@ for all effects; descriptors and versioning let new nodes appear automatically.
 **0.11 update:** Independent pitch/time WSOLA and phase-vocoder stretch with simple onset phase reset are implemented. Next: transient-based sample slicing and event-aware edits, additional routing and device integration. Advanced phase locking, transparent formant separation and actual hardware profiling remain open. See [TIME_PITCH.md](TIME_PITCH.md).
 
 **0.12 update:** Shared low-cost transient detector and event shuffle/repeat/stutter/reverse implemented. Actual event maps are exported for preview. Next: flexible parallel wet/dry routing with bounded memory and deterministic length handling, plus device integration. See [EVENT_SLICING.md](EVENT_SLICING.md).
+
+**0.12.1 distribution:** Windows installer packaging, versioned releases,
+background update check and integrity-verified download. User banks/settings
+are external to the installation. Windows acceptance and the first real
+update between published versions remain verification gates.

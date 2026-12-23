@@ -43,6 +43,16 @@ Build the renderer, then run `windows/launch_editor.cmd` with Python 3.10+
 (including Tkinter). Optional microphone dependency: `py -3 -m pip install -r windows/requirements.txt`. Rebuild the native renderer for 0.12. See [Editor setup](windows/README.md). Try the [sample-edit presets](docs/PRESET_SAMPLE_EDIT.json) or [expanded DSP presets](docs/PRESET_EXPANDED_DSP.json) or [granular presets](docs/PRESET_GRANULAR.json) or [automation presets](docs/PRESET_MODULATION.json) or [spectral presets](docs/PRESET_SPECTRAL.json) or [time/pitch presets](docs/PRESET_TIME_PITCH.json) or [event-slicing presets](docs/PRESET_EVENTS.json) as separate banks. The editor is an
 offline prototype; native Windows GUI and playback are not yet tested.
 
+## Windows installer and updates
+
+See [GitHub Releases](https://github.com/Kranium6000/SLAVE-BEAST/releases)
+for the self-contained Windows x64 installer. The app checks for updates at
+startup, verifies the downloaded installer, and asks before closing to
+install. User banks/settings are separate from program files.
+For release builds, bump `windows/version.py` and push to main; Windows CI
+runs tests, packages the renderer/editor and publishes a new version.
+Published versions are not overwritten. See [packaging details](packaging/README.md).
+
 ## Windows development setup
 1. Install ESP-IDF for Windows from the official Espressif installation path,
    selecting the ESP32-S3 target. Prefer a pinned ESP-IDF 5.5.x release, confirm

@@ -8,13 +8,16 @@ import shutil
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from paths import RESOURCES as ROOT, INSTALL, FROZEN
 CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_NODES = 64
 
 
 def find_renderer():
     name = "slave-beast-render" + (".exe" if os.name == "nt" else "")
+    if FROZEN:
+        path = INSTALL / name
+        return str(path) if path.is_file() else None
     for path in (ROOT / name, ROOT / "build" / "Release" / name,
                  ROOT / "build" / name, ROOT / "windows" / name):
         if path.is_file():

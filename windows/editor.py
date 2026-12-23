@@ -4,6 +4,9 @@ import copy
 import json
 import os
 import random
+import queue
+import threading
+import webbrowser
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +18,9 @@ from tkinter import ttk, filedialog, messagebox
 import capture
 import model
 import modulation
+import paths
+import updater
+from version import APP_VERSION
 
 BG = "#111318"
 PANEL = "#191c23"
@@ -124,8 +130,20 @@ class Editor:
     def __init__(self, root, renderer, rates, modules):
         self.root, self.renderer, self.rates, self.modules = root, renderer, rates, modules
         self.bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-        self.saved = copy.deepcopy(self.bank)
+        self.settings = paths.read_settings()
         self.bank_path = None
+        recent = self.settings.get("lastBank")
+        if isinstance(recent, str):
+            try:
+                self.bank = model.read_bank(Path(recent), rates, modules)
+                self.bank_path = Path(recent)
+            except (OSError, ValueError, TypeError):
+                pass
+        self.saved = copy.deepcopy(self.bank)
+        self.update_queue = queue.Queue()
+        self.update_release = None
+        self.update_busy = False
+        self.update_installer = None
         self.history = model.History()
         self.edit_group = None
         self.button_id, self.node_id = 0, None
@@ -151,6 +169,8 @@ class Editor:
         self.build()
         self.refresh()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        if paths.FROZEN:
+            self.root.after(1200, lambda: self.check_updates(automatic=True))
 
     @property
     def button(self):
@@ -166,7 +186,7 @@ class Editor:
 
     def build(self):
         r = self.root
-        r.title("SLAVE BEAST — Chain Editor")
+        r.title(f"SLAVE BEAST {APP_VERSION} — Chain Editor")
         r.geometry("1280x850")
         r.minsize(1050, 780)
         r.configure(bg=BG)
@@ -312,11 +332,108 @@ class Editor:
         ttk.Label(options,text="Space  Play / Stop  ·  Ctrl+Z  Undo",style="Dim.TLabel").pack(side="right")
         self.status = ttk.Label(r,text="Offline · ESP not connected",padding=(16,2),foreground=DIM)
         self.status.pack(fill="x",pady=(0,5))
+        footer = ttk.Frame(r,padding=(16,0,16,5))
+        footer.pack(fill="x")
+        ttk.Label(footer,text=f"v{APP_VERSION}",foreground=DIM).pack(side="left")
+        self.update_button = ttk.Button(footer,text="Check for updates",command=self.update_clicked)
+        self.update_button.pack(side="right")
         r.bind("<Control-s>",lambda _: self.save())
         r.bind("<Control-Shift-S>",lambda _: self.save_as())
         r.bind("<Control-z>",lambda _: self.undo())
         r.bind("<Control-y>",lambda _: self.redo())
         r.bind("<space>",self.space)
+
+    def remember(self):
+        try:
+            self.settings["lastBank"] = str(self.bank_path.resolve()) if self.bank_path else None
+            paths.write_settings(self.settings)
+        except OSError:
+            pass  # Saving the bank itself is independent of preferences.
+
+    def update_clicked(self):
+        if not paths.FROZEN:
+            webbrowser.open(updater.RELEASES_URL)
+            return
+        if self.update_busy:
+            return
+        if self.update_installer is not None:
+            self.install_update()
+        elif self.update_release is not None:
+            if messagebox.askyesno("Update available",
+                    f"Download SLAVE BEAST {self.update_release.version}? You can keep editing while it downloads.",
+                    parent=self.root):
+                self.start_update_task("download")
+        else:
+            self.check_updates()
+
+    def check_updates(self, automatic=False):
+        if not self.update_busy:
+            self.start_update_task("check", automatic)
+
+    def start_update_task(self, action, automatic=False):
+        self.update_busy = True
+        self.update_button.configure(state="disabled",text="Checking…" if action=="check" else "Downloading…")
+        release = self.update_release
+        def worker():
+            try:
+                if action=="check":
+                    result = updater.check()
+                else:
+                    paths.UPDATES.mkdir(parents=True,exist_ok=True)
+                    result = updater.download(release, paths.UPDATES)
+                self.update_queue.put((True,result))
+            except Exception as err:
+                self.update_queue.put((False,str(err)))
+        threading.Thread(target=worker,daemon=True).start()
+        self.root.after(100,lambda:self.poll_update(action,automatic))
+
+    def poll_update(self, action, automatic):
+        try:
+            ok,result = self.update_queue.get_nowait()
+        except queue.Empty:
+            self.root.after(100,lambda:self.poll_update(action,automatic))
+            return
+        self.update_busy = False
+        self.update_button.configure(state="normal",text="Check for updates")
+        if not ok:
+            if not automatic:
+                messagebox.showwarning("Update",f"Could not {action} update:\n{result}",parent=self.root)
+            return
+        if action=="check":
+            self.update_release = result
+            if result is None:
+                if not automatic:
+                    messagebox.showinfo("Update","You are running the latest release.",parent=self.root)
+            else:
+                self.update_button.configure(text=f"Update to {result.version}")
+        else:
+            self.update_installer = result
+            self.update_button.configure(text="Install update")
+            self.install_update()
+
+    def install_update(self):
+        if self.recorder is not None:
+            messagebox.showinfo("Update","Finish the recording first.",parent=self.root)
+            return
+        for key in list(self.parameter_controls):
+            self.commit_entry(key)
+        self.rename()
+        if self.dirty:
+            if not messagebox.askyesno("Save changes","Save your preset bank before installing?",parent=self.root):
+                return
+            self.save()
+            if self.dirty:
+                return
+        if not messagebox.askyesno("Install update",
+                "Close the editor and launch the verified installer? Temporary audio previews will be cleared.",
+                parent=self.root):
+            return
+        try:
+            subprocess.Popen([str(self.update_installer)],cwd=str(self.update_installer.parent))
+        except OSError as err:
+            messagebox.showerror("Update",str(err),parent=self.root)
+            return
+        self.shutdown()
 
     def heading(self,parent,text):
         ttk.Label(parent,text=text,font=(FONT,13,"bold"),style="Panel.TLabel").pack(anchor="w",pady=(0,10))
@@ -951,7 +1068,8 @@ class Editor:
     def open_bank(self):
         if self.recorder is not None or not self.confirm_discard():
             return
-        path=filedialog.askopenfilename(parent=self.root,filetypes=[("Preset bank","*.json")])
+        paths.BANKS.mkdir(parents=True,exist_ok=True)
+        path=filedialog.askopenfilename(parent=self.root,initialdir=str(self.bank_path.parent if self.bank_path else paths.BANKS),filetypes=[("Preset bank","*.json")])
         if not path:
             return
         try:
@@ -960,6 +1078,7 @@ class Editor:
             messagebox.showerror("Open bank",str(err),parent=self.root)
             return
         self.bank,self.saved,self.bank_path=bank,copy.deepcopy(bank),Path(path)
+        self.remember()
         self.history=model.History()
         self.end_group()
         self.button_id,self.node_id=0,None
@@ -983,10 +1102,12 @@ class Editor:
         self.bank_path=Path(path)
         self.saved=copy.deepcopy(self.bank)
         self.refresh_info()
+        self.remember()
         self.status_text("Preset bank saved")
 
     def save_as(self):
-        path=filedialog.asksaveasfilename(parent=self.root,defaultextension=".json",
+        paths.BANKS.mkdir(parents=True,exist_ok=True)
+        path=filedialog.asksaveasfilename(parent=self.root,initialdir=str(self.bank_path.parent if self.bank_path else paths.BANKS),defaultextension=".json",
                                           filetypes=[("Preset bank","*.json")])
         if path:
             self.write_bank(path)
@@ -994,6 +1115,10 @@ class Editor:
     def close(self):
         if not self.confirm_discard():
             return
+        self.shutdown()
+
+    def shutdown(self):
+        self.remember()
         if self.recorder is not None:
             try:
                 self.recorder.close()
@@ -1010,7 +1135,16 @@ class Editor:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--renderer",default=model.find_renderer())
+    parser.add_argument("--self-test", type=Path, help=argparse.SUPPRESS)
     args=parser.parse_args()
+    if args.self_test:
+        # Windows CI exercises the frozen runtime, including native renderer and PortAudio.
+        import sounddevice as sd
+        rates, modules = model.catalog(args.renderer,require_preview=True)
+        model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json",rates,modules)
+        args.self_test.write_text(json.dumps({"version":APP_VERSION,"effects":len(modules),
+            "portaudio":sd.get_portaudio_version()[1]}),encoding="utf-8")
+        return
     root=tk.Tk()
     root.withdraw()
     renderer=args.renderer or filedialog.askopenfilename(title="Locate slave-beast-render.exe",parent=root)

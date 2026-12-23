@@ -5,3 +5,6 @@ sdkconfig.old
 *.o
 __pycache__/
 *.pyc
+dist/
+release/
+*.spec

@@ -1,8 +1,26 @@
-# SLAVE BEAST — Chain Editor 0.12
+# SLAVE BEAST — Chain Editor 0.12.1
 
 Offline Windows editor. No ESP required.
 
-## Run
+## Install on Windows x64
+
+Download the latest `SLAVE-BEAST-<version>-Setup-x64.exe` from
+[GitHub Releases](https://github.com/Kranium6000/SLAVE-BEAST/releases).
+The installer includes Python/Tk, PortAudio and the native renderer; no
+developer tools are required. The initial release is unsigned, so Windows
+SmartScreen may flag an unknown publisher.
+
+The app checks for a newer stable release at startup in the background,
+without sending audio or presets. Click Update to download, then approve
+installation. Installer size and SHA-256 are verified against GitHub release
+metadata. Offline operation does not require the update check to succeed.
+Settings, saved banks and downloads live under `%LOCALAPPDATA%\SLAVE BEAST`;
+the last saved bank is reopened on start when still available. Temporary
+recordings/previews are not persisted; export WAV before upgrading if needed.
+A source launch opens the release page instead of replacing its source files.
+The updater needs a public release; private GitHub access is not embedded.
+
+## Build from source
 
 Install Python 3.10+ (including Tcl/Tk). Microphone recording uses the optional
 PortAudio-backed Python package sounddevice:
@@ -96,8 +114,8 @@ Auto-trim is an audition option, not a persisted firmware setting yet.
 
 Python/Tkinter is the prototype frontend; sounddevice is needed only for
 recording. Windows audition uses winsound. Non-Windows users can render/export
-but in-app playback is not supported. Device transfer and installer remain
-pending. Model, preview integration and capture-buffer tests have been run on
+but in-app playback is not supported. Device transfer remains pending. The installer and update workflow are
+covered by Windows CI, with real device and interactive audio tests still pending. Model, preview integration and capture-buffer tests have been run on
 Linux; interactive UI, real microphone and Windows playback are not yet verified.
 
 ## Spectral (0.10)
