@@ -1,6 +1,6 @@
 # SLAVE BEAST — DSP & editor roadmap
 Working specification · 2026-12-22
-Companion to BertilSoundbox_0.1_starter.zip; this is a plan, not an implementation or firmware release.
+Roadmap. See [DSP Core 0.2](DSP_CORE.md) for implemented/host-tested functionality. The roadmap is not a firmware release.
 
 ## Product
 Six (provisional) momentary buttons. Hold to capture, release to render and play.
@@ -67,8 +67,7 @@ Random may be repeatable with explicit seed; no runaway feedback.
 ## Effects: staged development
 P0 best return on effort; P1 next after core; P2 optimization/measurement
 required; P3 exploratory. Every entry below is a target, not a shipped feature.
-Existing starter core has basic gain, reverse, ring, echo and varispeed versions;
-these need integration and QA.
+Core 0.2 has twelve initial effect types, trim, rate conversion, PCM adapters, metadata and cancellation hooks. The remaining effect families and hardware integration are planned.
 
 | Group | Planned nodes | Priority | Key acceptance checks |
 |---|---|---|---|

@@ -2,8 +2,7 @@
 
 <img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
 
-**Project bootstrap 0.1**
-Project bootstrap. 2026-12-23.
+**DSP Core 0.2** — development snapshot, 2026-12-23.
 
 ## Objective
 A standalone toy: press and hold any of six physical buttons, record mono audio,
@@ -17,10 +16,10 @@ regulated 5V supply. Exact received components, GPIO assignments, and power
 design must be verified before wiring. Battery regulator not yet ordered.
 
 ## Project layout
-- dsp: initial allocation-free C++ DSP core: gain, reverse, ring modulation,
-  feedback echo (no appended tail yet), varispeed (linear interpolation only),
-  digital peak normalization. No hardware dependencies.
-- tests: host test and timing example; this is *not* an ESP benchmark.
+- dsp: allocation-free, rate-aware C++ DSP core with 12 effect descriptors,
+  automatic trim, band-limited sample-rate conversion, PCM16 conversion,
+  cancellation and per-node timing hooks. See [DSP Core 0.2](docs/DSP_CORE.md).
+- tests: host tests for DSP, trim, resampling, PCM, cancellation, validation and timing across supported rates; this is *not* an ESP benchmark.
 - firmware: ESP-IDF bootstrap probe, deliberately no GPIO or audio outputs.
   ESP-IDF target build and hardware tests are pending.
 - docs: Windows UI plan, firmware roadmap, serial protocol draft, example presets, detailed DSP roadmap.
@@ -69,6 +68,6 @@ Windows (Developer Command Prompt with MSVC):
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp tests\test.cpp /Fe:host_test.exe
 host_test.exe
 ```
-The GNU compiler build and host tests passed in the preparation workspace.
+The GNU compiler build and host tests passed in the preparation workspace, including address/undefined-behavior sanitizers with leak detection disabled due to the execution environment.
 The Windows command is proposed; it was not run here. Timing depends on CPU
 and cannot be extrapolated to ESP32-S3.

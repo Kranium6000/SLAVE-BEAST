@@ -3,14 +3,49 @@
 #include <cstdint>
 
 namespace soundbox {
-constexpr unsigned sample_rate = 48000;
+constexpr unsigned sample_rate = 48000; // default I/O rate, not the processing rate
+constexpr unsigned max_rate = 48000;
+constexpr std::size_t max_buffer_samples = 60u * max_rate;
+constexpr std::size_t max_chain_nodes = 64;
 constexpr float max_samples_peak = 1.0f;
-enum class Kind { Gain, Reverse, Ring, Echo, Rate };
-struct Effect { Kind kind; float a = 0.0f; float b = 0.0f; };
-struct Buffer { float* data; std::size_t count; std::size_t capacity; };
-enum class Status { Ok, Invalid, CapacityExceeded };
-Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count) noexcept;
-// Digital peak ceiling only. Physical listening level must be measured and limited separately.
-void peak_limit(Buffer audio, float ceiling) noexcept;
+
+enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize };
+struct Effect { Kind kind; float a = 0.0f; float b = 0.0f; float c = 0.0f; bool bypass = false; };
+struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
+enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
+struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; };
+struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[3]; bool changesLength; bool wholeBuffer; };
+struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; };
+struct Hooks {
+    void* user = nullptr;
+    bool (*cancelled)(void*) = nullptr;
+    uint64_t (*clockUs)(void*) = nullptr;
+    void (*nodeComplete)(void*, const NodeMetrics&) = nullptr;
+};
+struct TrimConfig {
+    float minRms = 0.001f; // linear amplitude, -60 dBFS
+    float noiseMultiplier = 3.0f;
+    float peakFraction = 0.2f;
+    float windowMs = 10.0f;
+    float paddingMs = 50.0f;
+    float fadeMs = 3.0f;
+};
+struct TrimResult { std::size_t first = 0; std::size_t last = 0; float threshold = 0; bool silent = false; };
+struct ResamplerWorkspace {
+    static constexpr unsigned phases = 64, taps = 64;
+    float kernel[phases][taps];
+};
+bool supported_rate(unsigned rate) noexcept;
+const Descriptor* descriptors(std::size_t& count) noexcept;
 const char* name(Kind k) noexcept;
+// Preflights all lengths/parameters before modifying data. On cancellation/error
+// during processing, output is invalid and must not be played. Caller retains dry PCM.
+Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count, const Hooks& hooks = {}) noexcept;
+Status trim(Buffer& audio, const TrimConfig& config, TrimResult& result, const Hooks& hooks = {}) noexcept;
+// Explicit separate input/output buffers; caller owns the kernel workspace.
+Status resample(const Buffer& input, Buffer& output, unsigned outputRate, ResamplerWorkspace& work, const Hooks& hooks = {}) noexcept;
+Status pcm16_to_float(const int16_t* input, std::size_t count, Buffer& output, unsigned rate) noexcept;
+Status float_to_pcm16(const Buffer& input, int16_t* output, std::size_t capacity, float ceiling = 1.0f) noexcept;
+// Digital peak ceiling only; acoustic safety requires physical gain + measured SPL.
+void peak_limit(Buffer audio, float ceiling) noexcept;
 }

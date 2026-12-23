@@ -1,0 +1,87 @@
+# DSP Core 0.2 — portable foundation
+
+Implemented and tested on the host. ESP build, timing and physical audio remain
+unverified. The firmware remains a bring-up probe, not the soundbox firmware.
+
+## Rates and storage
+- The default logical I/O rate is 48 kHz; Buffer.rate explicitly identifies
+  the processing rate. Valid rates: 48, 32, 24, 16, 12, 8 kHz.
+- Compact int16 PCM capture/playback conversion; float32 working buffers.
+- Explicit resample() using a 64-phase, 64-tap windowed-sinc table (16 KiB
+  caller-owned workspace). No heap allocation in engine. The prototype
+  quality is measured on synthetic host fixtures, not a fully characterized
+  SRC or an on-device performance guarantee. Separate non-overlapping
+  float buffers required; in/out sizes preflighted. Rate node is lightweight
+  linear varispeed, NOT the anti-aliased SRC and can alias at fast ratios.
+- Filter frequencies bounded below Nyquist; delay times computed in ms using
+  the current rate. Work buffers preallocated by caller.
+- 24 kHz intended default for the eventual app, not hardcoded into process().
+
+## Module descriptor catalog
+Stable IDs, versions, category, parameter bounds/defaults/units, rate-dependent
+Nyquist bounds and length-change flags. The wholeBuffer flag distinguishes
+operations requiring a full take from those that can eventually be streamed;
+the current process() renders one buffer and does NOT preserve state across
+calls. Bypass supported. UI parameter descriptors are C++ metadata only;
+serialization and Windows implementation are still pending.
+
+| ID | Parameters | Behavior |
+|---|---|---|
+| gain | gain | linear gain |
+| reverse | — | reverse take |
+| ring | frequencyHz, mix | sine ring modulation |
+| echo | delayMs, feedback | feedback echo inside existing duration; no appended tail yet |
+| rate | ratio | linear varispeed |
+| crop | start, end | normalized [0,1] range, rounding out to samples |
+| lowpass | frequencyHz | one-pole lowpass |
+| highpass | frequencyHz | complementary one-pole highpass |
+| allpass | coefficient, mix | first-order all-pass, useful for phasing in parallel |
+| peakEq | frequencyHz, gainDb, q | peaking biquad |
+| waveshape | drive, mix | bounded rational soft waveshaper, no oversampling yet |
+| normalize | peak | peak normalization, max +12 dB boost |
+
+The 12 types are first implementations. Advanced pitch/formant, granular,
+spectral/Paulstretch, reverb, feedback routing, random/automation and
+streaming nodes remain planned.
+
+## Automatic trim
+10 ms RMS analysis windows; adaptive threshold derived from lowest measured
+window and a capped fraction of peak, with a configurable absolute minimum.
+Default padding 50 ms, fades 3 ms. Keeps internal pauses. Silent/below-threshold
+input yields zero samples. Non-voice events stay eligible. This is a lightweight
+amplitude heuristic, not a speech detector or full noise reduction; constant
+background noise above threshold may be kept. Actual mic recordings will
+determine defaults. Result exposes first/last indices, threshold, silence flag.
+Defaults are provisional.
+
+## Execution and safety contract
+- process() preflights IDs, parameter bounds, chain length, scratch overlap and
+  output lengths before mutating. Explicit count/capacity in samples. Caller
+  owns all storage and must provide valid, non-overlapping arrays where required.
+- Cancellation checkpoints at module boundaries and within loops; hook optional.
+- On cancellation or processing error, do NOT play partially rendered buffer.
+  Keep a separate dry PCM take for fallback. No automatic fallback implemented.
+- Optional caller-supplied monotonic microsecond clock and per-node callback:
+  index, type, input/output lengths, elapsed, measured flag, status.
+- Per-node checks detect NaN/Inf; peak_limit and PCM clipping are digital
+  protection utilities, not a complete lookahead limiter or acoustic SPL limit.
+  Actual firmware must enforce global output safety, and final gain/SPL must
+  be measured on the hardware before child use.
+- Audio streaming, first-audio measurement and device benchmarks are later
+  integration stages; host timing isn't an ESP estimate.
+
+## Testing
+```bash
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror dsp/engine.cpp tests/test.cpp -o host_test
+./host_test
+```
+Tests cover metadata IDs, reversal and crop, preflight rejection, alias rejection,
+cancellation, 16-bit round-trip/clipping, six processing rates, silence and
+internal pause trim, quiet sound and impulses, echo sample timing, EQ gain,
+low/high-pass and all-pass response, rational waveshaping, and anti-alias
+suppression in SRC downsampling. Host benchmark measures a six-node chain on
+an 8-second input across rates. Separate ASan/UBSan run with leak detection
+disabled because LeakSanitizer cannot operate under the host tracing sandbox.
+
+Next: WAV ingest/render CLI for audition and repeatable fixtures, real-device
+ESP bring-up, per-component profiling and graph scheduling.

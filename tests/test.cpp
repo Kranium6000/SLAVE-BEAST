@@ -1,31 +1,172 @@
 #include "../dsp/engine.hpp"
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <set>
+#include <string>
 #include <vector>
 using namespace soundbox;
-int main() {
-    float a[16]={1,2,3,4}, s[16]={};
-    Buffer x{a,4,16}, tmp{s,0,16};
+namespace {
+constexpr float tau=6.28318530718f;
+struct Fixture {
+    std::vector<float> samples,work;
+    Buffer audio,scratch;
+    Fixture(unsigned rate,std::size_t n,std::size_t cap):samples(cap),work(cap),audio{samples.data(),n,cap,rate},scratch{work.data(),0,cap,rate}{}
+};
+void tone(Buffer b,float hz,float amp=0.25f){
+    for(std::size_t i=0;i<b.count;++i)b.data[i]=amp*std::sin(tau*hz*i/b.rate);
+}
+float rms(const Buffer& b,std::size_t start=0,std::size_t end=0){
+    if(!end)end=b.count;
+    assert(end>start&&end<=b.count);
+    double sum=0; for(std::size_t i=start;i<end;++i)sum+=double(b.data[i])*b.data[i];
+    return static_cast<float>(std::sqrt(sum/(end-start)));
+}
+void core(){
+    float a[16]={1,2,3,4},s[16]={};
+    Buffer x{a,4,16},tmp{s,0,16};
     const Effect rev{Kind::Reverse};
-    assert(process(x,tmp,&rev,1)==Status::Ok && a[0]==4 && a[3]==1);
+    assert(process(x,tmp,&rev,1)==Status::Ok&&a[0]==4&&a[3]==1);
     const Effect rate{Kind::Rate,0.5f};
-    assert(process(x,tmp,&rate,1)==Status::Ok && x.count==8 && a[1]==3.5f);
+    assert(process(x,tmp,&rate,1)==Status::Ok&&x.count==8&&a[1]==3.5f);
     Buffer small{a,8,8};
-    assert(process(small,tmp,&rate,1)==Status::CapacityExceeded && small.count==8);
+    assert(process(small,tmp,&rate,1)==Status::CapacityExceeded&&small.count==8);
     const Effect invalid{Kind::Ring,-1,1};
     assert(process(x,tmp,&invalid,1)==Status::Invalid);
+    const Effect invalid_chain[]={{Kind::Gain,3},{Kind::Crop,0.9f,0.1f}};
+    const float original=a[0];
+    assert(process(x,tmp,invalid_chain,2)==Status::Invalid&&a[0]==original&&x.count==8);
+    Effect crop{Kind::Crop,0.25f,0.75f};
+    assert(process(x,tmp,&crop,1)==Status::Ok&&x.count==4);
     peak_limit(x,0.3f);
-    for(size_t i=0;i<x.count;i++) assert(std::abs(a[i])<=0.30001f);
-    std::cout << "Core tests passed\n";
-    std::vector<float> sample(sample_rate*16), work(sample_rate*16);
-    Buffer audio{sample.data(),sample_rate*8,sample.size()}, scratch{work.data(),0,work.size()};
-    const Effect chain[]={{Kind::Rate,0.75f},{Kind::Ring,65,0.8f},{Kind::Echo,180,0.4f},{Kind::Reverse}};
-    for(size_t i=0;i<audio.count;i++) sample[i]=0.5f*std::sin(6.2831853f*220*i/sample_rate);
-    auto start=std::chrono::steady_clock::now();
-    assert(process(audio,scratch,chain,4)==Status::Ok);
-    peak_limit(audio,0.3f);
-    auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-    std::cout<<"Host-only benchmark: "<<ms<<" ms, "<<audio.count<<" output samples\n";
+    for(std::size_t i=0;i<x.count;++i)assert(std::abs(a[i])<=0.30001f);
+    Buffer overlapping{a+1,0,15};
+    assert(process(x,overlapping,&rate,1)==Status::Invalid);
+    a[0]=std::numeric_limits<float>::quiet_NaN();
+    assert(process(x,tmp,&rev,1)==Status::NonFinite);
+    peak_limit(x,0.5f);assert(a[0]==0);
+}
+void registry_test(){
+    std::size_t n=0;const auto* d=descriptors(n);
+    assert(n==12);
+    std::set<std::string> ids;
+    for(std::size_t i=0;i<n;++i){
+        assert(ids.insert(d[i].id).second);
+        assert(d[i].version>0&&d[i].parameterCount<=3&&std::string(name(d[i].kind))==d[i].id);
+        for(unsigned j=0;j<d[i].parameterCount;++j){
+            auto& p=d[i].parameters[j]; assert(p.minimum<=p.initial&&p.initial<=p.maximum);
+        }
+    }
+    assert(std::string(name(static_cast<Kind>(999)))=="unknown");
+}
+void trim_tests(unsigned rate){
+    Fixture f(rate,rate*2,rate*2);
+    // Quiet background, two distinct events and an internal pause.
+    for(std::size_t i=0;i<f.audio.count;++i)f.samples[i]=(i&1)?0.0004f:-0.0004f;
+    for(std::size_t i=rate/2;i<3*rate/4;++i)f.samples[i]=0.12f;
+    for(std::size_t i=rate;i<3*rate/2;++i)f.samples[i]=-0.15f;
+    TrimResult tr;TrimConfig tc;
+    assert(trim(f.audio,tc,tr)==Status::Ok&&!tr.silent);
+    assert(tr.first>=rate*44/100 && tr.first<=rate*46/100);
+    assert(tr.last>=rate*154/100 && tr.last<=rate*156/100);
+    assert(f.audio.count==tr.last-tr.first);
+    assert(std::abs(f.samples[rate*85/100-tr.first])<0.001f);
+    assert(f.samples[rate*60/100-tr.first]>0.1f);
+    // Silence, all-active quiet sound and single short transient.
+    Fixture silence(rate,rate,rate);
+    assert(trim(silence.audio,tc,tr)==Status::Ok&&tr.silent&&silence.audio.count==0);
+    Fixture quiet(rate,rate,rate);tone(quiet.audio,220,.005f);
+    assert(trim(quiet.audio,tc,tr)==Status::Ok&&!tr.silent&&quiet.audio.count==rate);
+    Fixture click(rate,rate,rate);click.samples[rate/2]=0.9f;
+    assert(trim(click.audio,tc,tr)==Status::Ok&&!tr.silent&&tr.first<rate/2&&tr.last>rate/2);
+    assert(click.samples[rate/2-tr.first]>0.8f);
+    // Noise below threshold, no playback.
+    Fixture noise(rate,rate,rate);
+    for(std::size_t i=0;i<noise.samples.size();++i)noise.samples[i]=(i&1)?0.0005f:-0.0005f;
+    assert(trim(noise.audio,tc,tr)==Status::Ok&&tr.silent);
+}
+void filter_tests(unsigned rate){
+    const Effect echo{Kind::Echo,10,0.5f};Fixture f(rate,rate/10,rate/10);
+    f.samples[0]=1;assert(process(f.audio,f.scratch,&echo,1)==Status::Ok);
+    assert(f.samples[rate/100]==0.5f&&f.samples[rate/50]==0.25f);
+    Fixture lp(rate,rate,rate);tone(lp.audio,3000);
+    const auto orig=rms(lp.audio,rate/4);
+    const Effect low{Kind::Lowpass,200};assert(process(lp.audio,lp.scratch,&low,1)==Status::Ok);
+    assert(rms(lp.audio,rate/4)<orig*0.15f);
+    Fixture hp(rate,rate,rate);tone(hp.audio,100);
+    const Effect high{Kind::Highpass,1000};assert(process(hp.audio,hp.scratch,&high,1)==Status::Ok);
+    assert(rms(hp.audio,rate/4)<0.025f);
+    Fixture ap(rate,rate,rate);tone(ap.audio,440);
+    const float dry=rms(ap.audio,rate/4);const Effect all{Kind::Allpass,0.7f,1};
+    assert(process(ap.audio,ap.scratch,&all,1)==Status::Ok);
+    assert(std::abs(rms(ap.audio,rate/4)/dry-1)<0.01f);
+    Fixture eq(rate,rate,rate);tone(eq.audio,800,0.05f);
+    const float eqdry=rms(eq.audio,rate/4);const Effect boost{Kind::PeakEq,800,12,1};
+    assert(process(eq.audio,eq.scratch,&boost,1)==Status::Ok);
+    assert(std::abs(rms(eq.audio,rate/4)/eqdry-3.981f)<0.05f);
+    const Effect bad{Kind::Lowpass,float(rate)/2};
+    assert(process(eq.audio,eq.scratch,&bad,1)==Status::Invalid);
+    const Effect shape{Kind::WaveShape,10,1};
+    assert(process(eq.audio,eq.scratch,&shape,1)==Status::Ok);
+    for(auto x:eq.samples)assert(std::isfinite(x)&&std::abs(x)<1);
+}
+void conversion(){
+    ResamplerWorkspace workspace{};
+    Fixture source(48000,48000,48000);tone(source.audio,1000);
+    Fixture target(24000,0,48000);
+    assert(resample(source.audio,target.audio,24000,workspace)==Status::Ok);
+    assert(target.audio.count==24000&&target.audio.rate==24000);
+    assert(std::abs(rms(target.audio,1000,23000)/rms(source.audio,2000,46000)-1)<0.02f);
+    // A frequency above target Nyquist must not become an audible alias.
+    tone(source.audio,18000);
+    assert(resample(source.audio,target.audio,24000,workspace)==Status::Ok);
+    assert(rms(target.audio,1000,23000)<0.002f);
+    tone(source.audio,14000);
+    assert(resample(source.audio,target.audio,8000,workspace)==Status::Ok);
+    assert(target.audio.count==8000&&rms(target.audio,300,7700)<0.003f);
+    Fixture tiny(48000,0,1);
+    assert(resample(source.audio,tiny.audio,24000,workspace)==Status::CapacityExceeded&&tiny.audio.count==0);
+    assert(resample(source.audio,source.audio,24000,workspace)==Status::Invalid);
+    source.audio.count=0;assert(resample(source.audio,target.audio,24000,workspace)==Status::Ok&&target.audio.count==0);
+    const int16_t pcm[]={-32768,-1,0,1,32767};float a[5]={};int16_t b[5]={};
+    Buffer floatbuf{a,0,5};
+    assert(pcm16_to_float(pcm,5,floatbuf,16000)==Status::Ok&&floatbuf.rate==16000&&a[0]==-1);
+    assert(float_to_pcm16(floatbuf,b,5)==Status::Ok);
+    assert(std::equal(pcm,pcm+5,b));
+    assert(float_to_pcm16(floatbuf,b,5,0.25f)==Status::Ok&&b[0]==-8192&&b[4]==8192);
+}
+struct TestState {int checks=0,limit=0,metrics=0;uint64_t clock=0;};
+bool stop(void* p){auto& s=*static_cast<TestState*>(p);return ++s.checks>=s.limit;}
+uint64_t fakeclock(void* p){auto& s=*static_cast<TestState*>(p);return ++s.clock;}
+void onnode(void* p,const NodeMetrics& m){
+    auto& s=*static_cast<TestState*>(p);++s.metrics;
+    assert(m.measured&&m.elapsedUs==1&&m.status==Status::Ok&&m.inputSamples==m.outputSamples);
+}
+void hooks_test(){
+    Fixture f(24000,24000,30000);tone(f.audio,440);
+    Effect chain[]={{Kind::Gain,2},{Kind::Reverse},{Kind::Ring,75,1,0,true}};
+    TestState state; state.limit=100000;
+    Hooks hooks{&state,stop,fakeclock,onnode};
+    assert(process(f.audio,f.scratch,chain,3,hooks)==Status::Ok&&state.metrics==2);
+    state.checks=0;state.limit=32;hooks.nodeComplete=nullptr;
+    assert(process(f.audio,f.scratch,chain,3,hooks)==Status::Cancelled);
+}
+void bench(unsigned rate){
+    Fixture f(rate,rate*8,rate*16);tone(f.audio,220,0.5f);
+    Effect chain[]={{Kind::Rate,0.75f},{Kind::Ring,65,0.8f},{Kind::Echo,180,0.4f},{Kind::Reverse},{Kind::PeakEq,800,6,0.7f},{Kind::WaveShape,3,0.4f}};
+    const auto t=std::chrono::steady_clock::now();
+    assert(process(f.audio,f.scratch,chain,6)==Status::Ok);
+    peak_limit(f.audio,0.3f);
+    const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
+    std::cout<<rate<<" Hz host-only chain: "<<ms<<" ms, "<<f.audio.count<<" samples\n";
+}
+}
+int main(){
+    core();registry_test();conversion();hooks_test();
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);}
+    std::cout<<"Core, registry, rate-aware filtering/delay, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
+    for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

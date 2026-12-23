@@ -1,85 +1,279 @@
 #include "engine.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace soundbox {
-const char* name(Kind k) noexcept {
-    switch(k) { case Kind::Gain:return "gain"; case Kind::Reverse:return "reverse";
-    case Kind::Ring:return "ring"; case Kind::Echo:return "echo"; case Kind::Rate:return "rate"; }
-    return "unknown";
+namespace {
+constexpr float pi = 3.14159265358979323846f;
+constexpr Parameter unused{"", "", 0, 0, 0, false};
+constexpr Descriptor registry[] = {
+    {Kind::Gain,"gain","utility",1,1,{{"gain","linear",0,4,1,false},unused,unused},false,false},
+    {Kind::Reverse,"reverse","sample",1,0,{unused,unused,unused},false,true},
+    {Kind::Ring,"ring","modulation",1,2,{{"frequencyHz","Hz",0,12000,75,true},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::Echo,"echo","delay",1,2,{{"delayMs","ms",1,2000,240,false},{"feedback","ratio",-0.85f,0.85f,0.4f,false},unused},false,false},
+    {Kind::Rate,"rate","pitch",1,1,{{"ratio","x",0.5f,2,1,false},unused,unused},true,true},
+    {Kind::Crop,"crop","sample",1,2,{{"start","ratio",0,1,0,false},{"end","ratio",0,1,1,false},unused},true,true},
+    {Kind::Lowpass,"lowpass","filter",1,1,{{"frequencyHz","Hz",20,20000,2000,true},unused,unused},false,false},
+    {Kind::Highpass,"highpass","filter",1,1,{{"frequencyHz","Hz",20,20000,100,true},unused,unused},false,false},
+    {Kind::Allpass,"allpass","filter",1,2,{{"coefficient","ratio",-0.95f,0.95f,0.5f,false},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::PeakEq,"peakEq","filter",1,3,{{"frequencyHz","Hz",20,20000,600,true},{"gainDb","dB",-24,24,0,false},{"q","",0.1f,12,0.707f,false}},false,false},
+    {Kind::WaveShape,"waveshape","distortion",1,2,{{"drive","x",1,20,3,false},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::Normalize,"normalize","utility",1,1,{{"peak","linear",0.01f,1,0.5f,false},unused,unused},false,true}
+};
+bool valid(const Buffer& b) noexcept {
+    return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
 }
-void peak_limit(Buffer x, float ceiling) noexcept {
-    if (!x.data || x.count>x.capacity || !std::isfinite(ceiling)) return;
-    ceiling=std::clamp(ceiling,0.0f,1.0f);
-    float peak=0;
-    for(std::size_t i=0;i<x.count;++i) {
-        if(!std::isfinite(x.data[i])) x.data[i]=0;
-        peak=std::max(peak,std::abs(x.data[i]));
+bool overlap(const Buffer& a,const Buffer& b) noexcept {
+    const auto x=reinterpret_cast<std::uintptr_t>(a.data), y=reinterpret_cast<std::uintptr_t>(b.data);
+    if (!a.capacity || !b.capacity) return false;
+    return x<=y ? y-x<a.capacity*sizeof(float) : x-y<b.capacity*sizeof(float);
+}
+bool cancelled(const Hooks& h) noexcept {return h.cancelled && h.cancelled(h.user);}
+bool checkpoint(const Hooks& h, std::size_t i) noexcept {return (i&1023u)==0 && cancelled(h);}
+const Descriptor* descriptor(Kind k) noexcept {
+    for(const auto& d:registry) if(d.kind==k) return &d;
+    return nullptr;
+}
+std::size_t samples_ms(float ms,unsigned rate) noexcept {
+    return static_cast<std::size_t>(ms*static_cast<float>(rate)/1000.0f+0.5f);
+}
+std::size_t crop_first(std::size_t n,float a) noexcept {return static_cast<std::size_t>(std::floor(n*static_cast<double>(a)));}
+std::size_t crop_last(std::size_t n,float b) noexcept {return std::min(n,static_cast<std::size_t>(std::ceil(n*static_cast<double>(b))));}
+Status check_finite(const Buffer& x,const Hooks& h) noexcept {
+    for(std::size_t i=0;i<x.count;++i){
+        if(checkpoint(h,i)) return Status::Cancelled;
+        if(!std::isfinite(x.data[i])) return Status::NonFinite;
     }
-    const float g=peak>ceiling ? ceiling/peak : 1.0f;
+    return Status::Ok;
+}
+Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
+    auto* a=x.data; const auto rate=x.rate; const std::size_t n=x.count;
+    switch(e.kind) {
+    case Kind::Gain:
+        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]*=e.a;} break;
+    case Kind::Reverse:
+        for(std::size_t i=0;i<n/2;++i){if(checkpoint(h,i)) return Status::Cancelled; std::swap(a[i],a[n-1-i]);} break;
+    case Kind::Ring: {
+        float sn=0,cs=1;
+        const float step=2*pi*e.a/rate, ds=std::sin(step), dc=std::cos(step);
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            a[i]*=(1-e.b)+e.b*sn;
+            const float next=sn*dc+cs*ds; cs=cs*dc-sn*ds; sn=next;
+            if((i&1023)==1023){const float norm=std::hypot(sn,cs); if(norm>0){sn/=norm;cs/=norm;}}
+        } break;
+    }
+    case Kind::Echo: {
+        const auto delay=std::max<std::size_t>(1,samples_ms(e.a,rate));
+        for(std::size_t i=delay;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]+=e.b*a[i-delay];} break;
+    }
+    case Kind::Rate: {
+        if(!n || e.a==1) break;
+        // Linear varispeed remains a lightweight/lo-fi effect. Downsampling the
+        // engine rate itself uses the separately anti-aliased resampler.
+        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; s.data[i]=a[i];}
+        x.count=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
+        for(std::size_t i=0;i<x.count;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            const float p=std::min(static_cast<float>(i)*e.a,static_cast<float>(n-1));
+            const auto k=static_cast<std::size_t>(p);
+            const auto l=std::min(k+1,n-1);
+            a[i]=s.data[k]+(p-static_cast<float>(k))*(s.data[l]-s.data[k]);
+        } break;
+    }
+    case Kind::Crop: {
+        const auto first=crop_first(n,e.a),last=crop_last(n,e.b);
+        x.count=last-first;
+        for(std::size_t i=0;i<x.count;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]=a[first+i];} break;
+    }
+    case Kind::Lowpass:
+    case Kind::Highpass: {
+        // One-pole filter, matched exponential pole; deterministic reset per take.
+        const float pole=std::exp(-2*pi*e.a/rate); float z=0;
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            const float in=a[i]; z+=(1-pole)*(in-z);
+            a[i]=e.kind==Kind::Lowpass ? z : in-z;
+        } break;
+    }
+    case Kind::Allpass: {
+        float previousIn=0,previousOut=0;
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            const float in=a[i],out=e.a*in+previousIn-e.a*previousOut;
+            previousIn=in; previousOut=out; a[i]=in+(out-in)*e.b;
+        } break;
+    }
+    case Kind::PeakEq: {
+        const float A=std::pow(10.f,e.b/40.f),w=2*pi*e.a/rate,alpha=std::sin(w)/(2*e.c);
+        const float scale=1/(1+alpha/A);
+        const float b0=(1+alpha*A)*scale,b1=-2*std::cos(w)*scale,b2=(1-alpha*A)*scale;
+        const float a1=b1,a2=(1-alpha/A)*scale;
+        float z1=0,z2=0;
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            const float in=a[i],out=b0*in+z1; z1=b1*in-a1*out+z2; z2=b2*in-a2*out; a[i]=out;
+        } break;
+    }
+    case Kind::WaveShape: {
+        // Rational saturator, with a numerically safe branch for large inputs.
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            const float in=a[i],v=in*e.a;
+            const float wet=std::isfinite(v) ? v/(1+std::abs(v)) : std::copysign(1.f,in);
+            a[i]=in*(1-e.b)+wet*e.b;
+        } break;
+    }
+    case Kind::Normalize: {
+        float peak=0; for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; peak=std::max(peak,std::abs(a[i]));}
+        // Limit boost to +12 dB to avoid aggressively amplifying near silence.
+        if(peak>0){const float g=std::min(4.f,e.a/peak); for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]*=g;}}
+        break;
+    }
+    }
+    return Status::Ok;
+}
+}
+bool supported_rate(unsigned r) noexcept {return r==48000 || r==32000 || r==24000 || r==16000 || r==12000 || r==8000;}
+const Descriptor* descriptors(std::size_t& count) noexcept {count=sizeof(registry)/sizeof(registry[0]); return registry;}
+const char* name(Kind k) noexcept {const auto* d=descriptor(k);return d?d->id:"unknown";}
+void peak_limit(Buffer x,float ceiling) noexcept {
+    if(!valid(x)||!std::isfinite(ceiling)) return;
+    ceiling=std::clamp(ceiling,0.f,1.f); float peak=0;
+    for(std::size_t i=0;i<x.count;++i){if(!std::isfinite(x.data[i])) x.data[i]=0; peak=std::max(peak,std::abs(x.data[i]));}
+    const float g=peak>ceiling?ceiling/peak:1.f;
     for(std::size_t i=0;i<x.count;++i) x.data[i]*=g;
 }
-Status process(Buffer& x, Buffer s, const Effect* chain, std::size_t count) noexcept {
-    if(!x.data || x.count>x.capacity || (count && !chain)) return Status::Invalid;
-    // Validate all parameters and predict intermediate lengths before modifying data.
+Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Hooks& h) noexcept {
+    if(!valid(x)||(count&&!chain)||count>max_chain_nodes) return Status::Invalid;
     std::size_t n=x.count;
-    for(std::size_t j=0;j<count;++j) {
-        const auto e=chain[j];
-        if(!std::isfinite(e.a)||!std::isfinite(e.b)) return Status::Invalid;
-        switch(e.kind) {
-            case Kind::Gain: if(e.a<0||e.a>4) return Status::Invalid; break;
-            case Kind::Reverse: break;
-            case Kind::Ring: if(e.a<0||e.a>12000||e.b<0||e.b>1) return Status::Invalid; break;
-            case Kind::Echo: if(e.a<1||e.a>2000||std::abs(e.b)>0.85f) return Status::Invalid; break;
-            case Kind::Rate:
-                if(e.a<0.5f||e.a>2.0f||!s.data||s.data==x.data) return Status::Invalid;
-                if(n>s.capacity) return Status::CapacityExceeded;
-                n=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
-                if(n>x.capacity) return Status::CapacityExceeded;
-                break;
-            default: return Status::Invalid;
+    for(std::size_t j=0;j<count;++j){
+        if(cancelled(h)) return Status::Cancelled;
+        const auto e=chain[j]; const auto* d=descriptor(e.kind);
+        if(!d) return Status::Invalid;
+        if(e.bypass) continue;
+        const float values[]={e.a,e.b,e.c};
+        for(unsigned i=0;i<d->parameterCount;++i){
+            const auto& p=d->parameters[i]; const auto v=values[i];
+            const float maximum=p.nyquistBound?std::min(p.maximum,x.rate*0.49f):p.maximum;
+            if(!std::isfinite(v)||v<p.minimum||v>maximum) return Status::Invalid;
+        }
+        if(e.kind==Kind::Crop){if(e.a>=e.b) return Status::Invalid; n=crop_last(n,e.b)-crop_first(n,e.a);}
+        if(e.kind==Kind::Rate&&e.a!=1){
+            if(!valid(s)||s.rate!=x.rate||overlap(s,x)) return Status::Invalid;
+            if(n>s.capacity) return Status::CapacityExceeded;
+            n=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
+            if(n>x.capacity) return Status::CapacityExceeded;
         }
     }
-    for(std::size_t j=0;j<count;++j) {
-        const auto e=chain[j];
-        switch(e.kind) {
-        case Kind::Gain:
-            for(std::size_t i=0;i<x.count;++i) x.data[i]*=e.a;
-            break;
-        case Kind::Reverse: std::reverse(x.data,x.data+x.count); break;
-        case Kind::Ring: {
-            constexpr float tau=6.28318530718f;
-            float sn=0,cs=1;
-            const float step=tau*e.a/sample_rate, ds=std::sin(step), dc=std::cos(step);
-            for(std::size_t i=0;i<x.count;++i) {
-                x.data[i]*=(1-e.b)+e.b*sn;
-                const float next=sn*dc+cs*ds;
-                cs=cs*dc-sn*ds; sn=next;
-                if((i&1023)==1023) { const float norm=std::hypot(sn,cs); if(norm>0){sn/=norm;cs/=norm;} }
+    auto rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
+    for(std::size_t j=0;j<count;++j){
+        if(cancelled(h)) return Status::Cancelled;
+        if(chain[j].bypass) continue;
+        const auto before=x.count; const auto start=h.clockUs?h.clockUs(h.user):0;
+        rc=apply(x,s,chain[j],h);
+        if(rc==Status::Ok) rc=check_finite(x,h);
+        const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
+        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc});
+        if(rc!=Status::Ok) return rc;
+    }
+    return Status::Ok;
+}
+Status trim(Buffer& x,const TrimConfig& c,TrimResult& result,const Hooks& h) noexcept {
+    if(!valid(x)||!std::isfinite(c.minRms)||c.minRms<0||c.minRms>1||
+       !std::isfinite(c.noiseMultiplier)||c.noiseMultiplier<1||c.noiseMultiplier>20||
+       !std::isfinite(c.peakFraction)||c.peakFraction<=0||c.peakFraction>1||
+       !std::isfinite(c.windowMs)||c.windowMs<1||c.windowMs>100||
+       !std::isfinite(c.paddingMs)||c.paddingMs<0||c.paddingMs>1000||
+       !std::isfinite(c.fadeMs)||c.fadeMs<0||c.fadeMs>100) return Status::Invalid;
+    auto rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
+    result={};
+    if(x.count==0){result.silent=true;return Status::Ok;}
+    const auto length=x.count,win=std::max<std::size_t>(1,samples_ms(c.windowMs,x.rate));
+    const auto rms=[&](std::size_t start,std::size_t end){
+        float sum=0; for(std::size_t i=start;i<end;++i){const float v=std::clamp(x.data[i],-1.f,1.f);sum+=v*v;}
+        return std::sqrt(sum/static_cast<float>(end-start));
+    };
+    float floor=INFINITY,peak=0;
+    for(std::size_t i=0;i<length;i+=win){
+        if(cancelled(h)) return Status::Cancelled;
+        const float v=rms(i,std::min(i+win,length)); floor=std::min(floor,v); peak=std::max(peak,v);
+    }
+    const float threshold=std::max(c.minRms,std::min(floor*c.noiseMultiplier,peak*c.peakFraction));
+    result.threshold=threshold;
+    if(peak<threshold || peak==0){x.count=0;result.silent=true;return Status::Ok;}
+    std::size_t first=length,last=0;
+    for(std::size_t i=0;i<length;i+=win){
+        if(cancelled(h)) return Status::Cancelled;
+        const auto end=std::min(i+win,length);
+        if(rms(i,end)>=threshold){first=std::min(first,i);last=end;}
+    }
+    if(first==length){x.count=0;result.silent=true;return Status::Ok;}
+    const auto pad=samples_ms(c.paddingMs,x.rate);
+    first=first>pad?first-pad:0; last=std::min(length,last+pad);
+    result.first=first;result.last=last;
+    x.count=last-first;
+    for(std::size_t i=0;i<x.count;++i){if(checkpoint(h,i)) return Status::Cancelled; x.data[i]=x.data[first+i];}
+    const auto fade=std::min(x.count/2,samples_ms(c.fadeMs,x.rate));
+    for(std::size_t i=0;i<fade;++i){const float g=fade>1?static_cast<float>(i)/(fade-1):0.f; x.data[i]*=g; x.data[x.count-1-i]*=g;}
+    return Status::Ok;
+}
+Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace& work,const Hooks& h) noexcept {
+    if(!valid(in)||!valid(out)||!supported_rate(target)||overlap(in,out)) return Status::Invalid;
+    // Integer calculation gives a deterministic rounded-up output length.
+    const std::size_t n=(static_cast<uint64_t>(in.count)*target+in.rate-1)/in.rate;
+    if(n>out.capacity) return Status::CapacityExceeded;
+    auto rc=check_finite(in,h); if(rc!=Status::Ok) return rc;
+    if(!n){out.count=0;out.rate=target;return Status::Ok;}
+    if(target==in.rate){
+        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled;out.data[i]=in.data[i];}
+    }else{
+        constexpr int half=ResamplerWorkspace::taps/2;
+        const float cutoff=0.45f*std::min(1.f,static_cast<float>(target)/in.rate);
+        for(unsigned p=0;p<ResamplerWorkspace::phases;++p){
+            if(cancelled(h)) return Status::Cancelled;
+            float sum=0; const float frac=static_cast<float>(p)/ResamplerWorkspace::phases;
+            for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
+                const float t=static_cast<int>(k)-half+1-frac;
+                const float arg=2*pi*cutoff*t;
+                const float sinc=std::abs(arg)<1.e-6f?1.f:std::sin(arg)/arg;
+                const float window=0.5f+0.5f*std::cos(pi*t/half);
+                work.kernel[p][k]=2*cutoff*sinc*window;sum+=work.kernel[p][k];
             }
-            break;
+            for(unsigned k=0;k<ResamplerWorkspace::taps;++k) work.kernel[p][k]/=sum;
         }
-        case Kind::Echo: {
-            const std::size_t delay=static_cast<std::size_t>(e.a*sample_rate/1000);
-            for(std::size_t i=delay;i<x.count;++i) x.data[i]+=e.b*x.data[i-delay];
-            break;
-        }
-        case Kind::Rate: {
-            if(!x.count) break;
-            std::copy(x.data,x.data+x.count,s.data);
-            const auto old=x.count;
-            x.count=static_cast<std::size_t>(std::ceil(static_cast<double>(old)/e.a));
-            for(std::size_t i=0;i<x.count;++i) {
-                // Initial low-cost linear resampler; anti-aliasing is a future task.
-                const double p=std::min(static_cast<double>(i)*e.a,static_cast<double>(old-1));
-                auto k=static_cast<std::size_t>(p);
-                const auto k2=std::min(k+1,old-1);
-                const float f=static_cast<float>(p-k);
-                x.data[i]=s.data[k]+f*(s.data[k2]-s.data[k]);
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i)) return Status::Cancelled;
+            const auto pos=static_cast<uint64_t>(i)*in.rate;
+            const int center=static_cast<int>(pos/target);
+            const unsigned p=static_cast<unsigned>((pos%target)*ResamplerWorkspace::phases/target);
+            float sum=0;
+            for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
+                const int idx=std::clamp(center+static_cast<int>(k)-half+1,0,static_cast<int>(in.count)-1);
+                sum+=in.data[idx]*work.kernel[p][k];
             }
-            break;
+            if(!std::isfinite(sum)) return Status::NonFinite;
+            out.data[i]=sum;
         }
-        }
+    }
+    out.rate=target;out.count=n;return Status::Ok;
+}
+Status pcm16_to_float(const int16_t* input,std::size_t n,Buffer& out,unsigned rate) noexcept {
+    if(!valid(out)||!supported_rate(rate)||(n&&!input)) return Status::Invalid;
+    if(n>out.capacity) return Status::CapacityExceeded;
+    for(std::size_t i=0;i<n;++i) out.data[i]=input[i]/32768.f;
+    out.rate=rate;out.count=n;return Status::Ok;
+}
+Status float_to_pcm16(const Buffer& in,int16_t* out,std::size_t cap,float ceiling) noexcept {
+    if(!valid(in)||(in.count&&!out)||!std::isfinite(ceiling)||ceiling<0||ceiling>1) return Status::Invalid;
+    if(in.count>cap) return Status::CapacityExceeded;
+    for(std::size_t i=0;i<in.count;++i){
+        if(!std::isfinite(in.data[i])) return Status::NonFinite;
+    }
+    for(std::size_t i=0;i<in.count;++i){
+        const float v=std::clamp(in.data[i],-ceiling,ceiling);
+        out[i]=static_cast<int16_t>(std::clamp(std::lround(v*32768.f),-32768L,32767L));
     }
     return Status::Ok;
 }
