@@ -60,7 +60,9 @@ constexpr Descriptor registry[] = {
     {Kind::PaulStretch,"paulStretch","spectral",1,3,{{"ratio","x",1,64,2,false},{"windowMs","ms",20,350,160,false},{"smear","ratio",0,1,0.2f,false}},true,true},
     {Kind::SpectralFreeze,"spectralFreeze","spectral",1,3,{{"position","ratio",0,1,0.5f,false},{"windowMs","ms",20,350,140,false},{"durationSeconds","s",0.1f,12,3,false}},true,true},
     {Kind::SpectralSmear,"spectralSmear","spectral",1,3,{{"decayMs","ms",10,2000,240,false},{"windowMs","ms",20,350,55,false},{"mix","ratio",0,1,0.7f,false}},true,true},
-    {Kind::FormantShift,"formantShift","spectral",1,3,{{"semitones","st",-12,12,-4,false},{"windowMs","ms",20,350,85,false},{"mix","ratio",0,1,1,false}},false,true}
+    {Kind::FormantShift,"formantShift","spectral",1,3,{{"semitones","st",-12,12,-4,false},{"windowMs","ms",20,350,85,false},{"mix","ratio",0,1,1,false}},false,true},
+    {Kind::Wsola,"wsola","pitch",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"semitones","st",-12,12,0,false},{"grainMs","ms",20,100,40,false}},true,true},
+    {Kind::PhaseVocoder,"phaseVocoder","spectral",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"windowMs","ms",20,350,85,false},{"transientReset","ratio",0,1,0.5f,false}},true,true}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -233,10 +235,10 @@ bool active_parameter(Effect e,unsigned p,float base) noexcept {
     return base!=0;
 }
 bool spectral_kind(Kind k) noexcept {
-    return k==Kind::PaulStretch||k==Kind::SpectralFreeze||k==Kind::SpectralSmear||k==Kind::FormantShift;
+    return k==Kind::PaulStretch||k==Kind::SpectralFreeze||k==Kind::SpectralSmear||k==Kind::FormantShift||k==Kind::PhaseVocoder;
 }
 bool spectral(Effect e) noexcept {
-    return e.kind==Kind::PaulStretch||e.kind==Kind::SpectralFreeze||
+    return e.kind==Kind::PaulStretch||e.kind==Kind::SpectralFreeze||(e.kind==Kind::PhaseVocoder&&e.a!=1)||
         (e.kind==Kind::SpectralSmear&&active_parameter(e,2,e.c))||
         (e.kind==Kind::FormantShift&&active_parameter(e,0,e.a)&&active_parameter(e,2,e.c));
 }
@@ -252,18 +254,29 @@ bool spectral_copy(Effect e) noexcept {
 }
 std::size_t spectral_workspace(Effect e,unsigned rate,std::size_t input) noexcept {
     const auto n=fft_size(e,rate),bins=n/2+1;
-    return (spectral_copy(e)?input:0)+4*n+bins+
+    return (spectral_copy(e)?input:0)+4*n+bins+(e.kind==Kind::PhaseVocoder?3*bins:0)+
            (e.kind==Kind::SpectralSmear||e.kind==Kind::FormantShift?bins:0)+
            (e.kind==Kind::FormantShift?bins+1:0);
 }
 std::size_t spectral_length(Effect e,unsigned rate,std::size_t n) noexcept {
     if(!n)return 0;
-    if(e.kind==Kind::PaulStretch)return static_cast<std::size_t>(std::ceil(n*static_cast<double>(e.a)));
+    if(e.kind==Kind::PaulStretch||e.kind==Kind::PhaseVocoder||e.kind==Kind::Wsola)return static_cast<std::size_t>(std::ceil(n*static_cast<double>(e.a)));
     if(e.kind==Kind::SpectralFreeze)return samples_ms(e.c*1000.f,rate);
     return n;
 }
+bool wsola_active(Effect e) noexcept {
+    return e.kind==Kind::Wsola&&(e.a!=1||active_parameter(e,1,e.b));
+}
+std::size_t wsola_hop(Effect e,unsigned rate,std::size_t n) noexcept {
+    return std::max<std::size_t>(1,std::min(samples_ms(e.c,rate)/2,std::max<std::size_t>(1,n/2)));
+}
+unsigned wsola_stride(unsigned rate) noexcept {return std::max(1u,rate/4000u);}
+std::size_t wsola_points(Effect e,unsigned rate,std::size_t n) noexcept {
+    const auto stride=wsola_stride(rate);
+    return (wsola_hop(e,rate,n)+stride-1)/stride;
+}
 std::size_t required_workspace(Effect e,unsigned rate,std::size_t n) noexcept {
-    return n ? (spectral(e)?spectral_workspace(e,rate,n):granular(e)?n:local_workspace(e,rate)) : 0;
+    return n ? (spectral(e)?spectral_workspace(e,rate,n):wsola_active(e)?n+3*wsola_points(e,rate,n):granular(e)?n:local_workspace(e,rate)) : 0;
 }
 std::size_t grain_length(Effect e,unsigned rate,std::size_t n) noexcept {
     if(!n)return 0;
@@ -453,12 +466,124 @@ struct FrameMod {
         previous=center;return true;
     }
 };
-struct SpectralStats {unsigned size=0;std::size_t forward=0,inverse=0;};
+struct SpectralStats {unsigned size=0;std::size_t forward=0,inverse=0,wsolaFrames=0,wsolaComparisons=0,wsolaFilterTaps=0;};
+// WSOLA: search against the actual pending overlap, around absolute source
+// time (rather than accumulating alignment offsets). Independent grain pitch
+// uses interpolated reads; upward shifts get a one-time anti-alias FIR.
+Status wsola_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,SpectralStats& stats) noexcept {
+    const auto n=x.count;
+    if(!n||!wsola_active(e))return Status::Ok;
+    const auto out=spectral_length(e,x.rate,n);
+    float* src=scratch.data;
+    float highest=e.b;
+    for(unsigned j=0;j<e.modulationCount;++j)if(e.modulation[j].parameter==1)
+        highest=std::max(e.modulation[j].from,e.modulation[j].to);
+    const float maxPitch=std::exp2(highest/12.f);
+    // Fixed symmetric 25-tap windowed-sinc prefilter, no full extra buffer.
+    // Conservative cutoff for the highest requested pitch (including lanes).
+    constexpr int radius=12;
+    if(maxPitch>1.001f){
+        float taps[2*radius+1]{},sum=0;const float cut=.46f/maxPitch;
+        for(int j=-radius;j<=radius;++j){
+            const float win=.54f+.46f*std::cos(pi*j/radius);
+            const float v=win*(j?std::sin(2*pi*cut*j)/(pi*j):2*cut);
+            taps[j+radius]=v;sum+=v;
+        }
+        for(auto& v:taps)v/=sum;
+        for(std::size_t i=0;i<n;++i){
+            if(checkpoint(h,i))return Status::Cancelled;
+            float v=0;
+            for(int j=-radius;j<=radius;++j){
+                const auto k=static_cast<int64_t>(i)+j;
+                if(k>=0&&static_cast<std::size_t>(k)<n)v+=x.data[k]*taps[j+radius];
+            }
+            src[i]=v;
+            stats.wsolaFilterTaps+=1+std::min<std::size_t>(i,radius)+std::min<std::size_t>(n-1-i,radius);
+        }
+    }else{
+        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i))return Status::Cancelled;src[i]=x.data[i];}
+    }
+    const auto at=[&](int k) noexcept {return k>=0&&static_cast<std::size_t>(k)<n?src[k]:0.f;};
+    const auto sample=[&](int i,float f) noexcept {const float a=at(i);return f==0?a:wet_mix(a,at(i+1),f);};
+    const auto read=[&](int sourceCenter,float offset) noexcept {
+        const int whole=static_cast<int>(std::floor(offset));
+        return sample(sourceCenter+whole,offset-whole);
+    };
+    const auto hop=wsola_hop(e,x.rate,n);
+    const int search=static_cast<int>(std::min(hop/2,samples_ms(12,x.rate)));
+    const int coarse=static_cast<int>(wsola_stride(x.rate));
+    const std::size_t stride=static_cast<std::size_t>(coarse),points=wsola_points(e,x.rate,n);
+    float* indices=src+n,*fractions=indices+points,*reference=fractions+points;
+    FrameMod mod(e,x.rate,n,out);
+    // First frame starts at output -hop; later frames cover the pending
+    // previous half plus a new full-amplitude half. Complementary crossfade.
+    for(std::size_t center=0;;center+=hop){
+        if(cancelled(h))return Status::Cancelled;
+        if(e.modulationCount&&!mod.at(center,src,h))return Status::Cancelled;
+        const auto& p=e.modulationCount?mod.values:e;
+        const float pitch=std::exp2(p.b/12.f);
+        const int nominal=static_cast<int>(std::min<double>(n-1,std::round(center/static_cast<double>(e.a))));
+        int selected=nominal;
+        const auto base=center>=hop?center-hop:0;
+        const auto overlap=center?std::min(hop,out-base):0;
+        if(overlap&&search){
+            float energy=0;std::size_t sampled=0;
+            // Relative positions and interpolation weights are identical for
+            // every candidate. Compute them once per frame, not per comparison.
+            for(std::size_t j=0;j<overlap;j+=stride){
+                const float offset=(static_cast<float>(j)-hop)*pitch;
+                indices[sampled]=std::floor(offset);fractions[sampled]=offset-indices[sampled];
+                const float v=x.data[base+j];reference[sampled++]=v;energy+=v*v;
+            }
+            if(energy>1e-10f){
+                float best=-2.f;int bestOffset=0;
+                const auto score=[&](int off){
+                    if(cancelled(h))return false;
+                    const int candidate=nominal+off;
+                    if(candidate<0||static_cast<std::size_t>(candidate)>=n)return true;
+                    float dot=0,other=0;
+                    for(std::size_t j=0;j<sampled;++j){
+                        const float v=sample(candidate+static_cast<int>(indices[j]),fractions[j]);
+                        dot+=reference[j]*v;other+=v*v;
+                    }
+                    stats.wsolaComparisons+=sampled;
+                    // Gentle preference for nearby alignments; avoid jumping
+                    // arbitrarily amongst equal scores or silent windows.
+                    const float value=other>1e-10f?dot/std::sqrt(energy*other)-.015f*std::abs(off)/search:-2.f;
+                    if(value>best){best=value;bestOffset=off;}
+                    return true;
+                };
+                if(!score(0))return Status::Cancelled;
+                for(int off=-search;off<=search;off+=coarse)if(off&&!score(off))return Status::Cancelled;
+                const int coarseBest=bestOffset;
+                for(int off=std::max(-search,coarseBest-coarse+1);off<=std::min(search,coarseBest+coarse-1);++off)
+                    if(off!=coarseBest&&!score(off))return Status::Cancelled;
+                selected+=bestOffset;
+            }
+        }
+        for(std::size_t j=0;j<overlap;++j){
+            if(checkpoint(h,j))return Status::Cancelled;
+            const float t=static_cast<float>(j)/hop;
+            x.data[base+j]=wet_mix(x.data[base+j],read(selected,(static_cast<float>(j)-hop)*pitch),t);
+        }
+        if(center<out)for(std::size_t j=0;j<std::min(hop,out-center);++j){
+            if(checkpoint(h,j))return Status::Cancelled;
+            x.data[center+j]=read(selected,j*pitch);
+        }
+        ++stats.wsolaFrames;
+        // The last frame completes the pending crossfade, including a partial hop.
+        if(center>=out)break;
+    }
+    x.count=out;
+    return check_finite(x,h);
+}
 Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,SpectralStats& stats) noexcept {
     const auto input=x.count;
     if(!input||!spectral(e))return Status::Ok;
     const auto out=spectral_length(e,x.rate,input);
-    const unsigned n=fft_size(e,x.rate),hop=n/2,bins=hop+1;
+    const unsigned n=fft_size(e,x.rate),half=n/2,bins=half+1;
+    const bool phase=e.kind==Kind::PhaseVocoder;
+    const unsigned hop=phase?n/4:half;
     stats.size=n;
     const bool copy=spectral_copy(e),random=e.kind==Kind::PaulStretch||e.kind==Kind::SpectralFreeze;
     const bool smear=e.kind==Kind::SpectralSmear,formant=e.kind==Kind::FormantShift;
@@ -467,6 +592,7 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
     float* roots=z+2*n,*window=roots+n,*mag=window+n;
     float* aux=smear||formant?mag+bins:nullptr;
     float* prefix=formant?aux+bins:nullptr;
+    float* prevPhase=phase?mag+bins:nullptr,*synthPhase=phase?prevPhase+bins:nullptr,*prevMag=phase?synthPhase+bins:nullptr;
     fft::Plan fft{n,roots};
     auto rc=fft.prepare(h);if(rc!=Status::Ok)return rc;
     for(unsigned j=0;j<n;++j){
@@ -478,9 +604,9 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
         src[i]=x.data[i];
     }
     if(smear)std::fill_n(aux,bins,0.f);
-    const auto analyze=[&](std::size_t center) noexcept {
+    const auto analyze=[&](int64_t center) noexcept {
         for(unsigned j=0;j<n;++j){
-            const auto idx=static_cast<int64_t>(center)+j-hop;
+            const auto idx=center+j-half;
             z[2*j]=idx>=0&&static_cast<std::size_t>(idx)<input?src[idx]*window[j]:0.f;
             z[2*j+1]=0;
         }
@@ -493,9 +619,9 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
         }
         return Status::Ok;
     };
-    std::size_t cached=static_cast<std::size_t>(-1);
+    int64_t cached=-1;
     if(!copy){
-        cached=static_cast<std::size_t>(std::round(e.a*(input-1)));
+        cached=static_cast<int64_t>(std::round(e.a*(input-1)));
         rc=analyze(cached);if(rc!=Status::Ok)return rc;
     }
     for(std::size_t i=0;i<out;++i){
@@ -506,14 +632,15 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
     uint32_t seed=0x5beaf123u;
     // Centered analysis frames ensure all output samples are covered,
     // including the last partial hop. No extra output-sized weight buffer:
-    // two periodic Hann windows sum to unity at this overlap.
-    const std::size_t last=((out-1+hop-1)/hop)*hop;
-    for(std::size_t center=0;center<=last;center+=hop){
+    // two Hann windows sum to unity; phase vocoder uses four, scaled by .5.
+    const int64_t last=static_cast<int64_t>(((out-1+hop-1)/hop)*hop)+(phase?hop:0);
+    int64_t prevAnalysis=0;bool firstPhase=true;
+    for(int64_t center=phase?-static_cast<int64_t>(hop):0;center<=last;center+=hop){
         if(cancelled(h))return Status::Cancelled;
-        if(e.modulationCount&&!mod.at(center,src,h))return Status::Cancelled;
+        if(e.modulationCount&&!mod.at(static_cast<std::size_t>(std::max<int64_t>(0,center)),src,h))return Status::Cancelled;
         const auto& p=e.modulationCount?mod.values:e;
-        const auto analysis=e.kind==Kind::PaulStretch?static_cast<std::size_t>(std::round(center/e.a)):
-            e.kind==Kind::SpectralFreeze?static_cast<std::size_t>(std::round(p.a*(input-1))):center;
+        const int64_t analysis=e.kind==Kind::PaulStretch||phase?static_cast<int64_t>(std::round(center/e.a)):
+            e.kind==Kind::SpectralFreeze?static_cast<int64_t>(std::round(p.a*(input-1))):center;
         // Random-phase modes reuse magnitudes whenever the source center
         // is unchanged. For smear/formant the original complex frame is needed.
         if(!random||analysis!=cached){
@@ -530,6 +657,13 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
                 aux[k]=(prefix[hi+1]-prefix[lo])/(hi-lo+1);
             }
         }
+        bool reset=firstPhase;
+        if(phase&&!firstPhase&&p.c>0){
+            float flux=0,total=0;
+            for(unsigned k=0;k<bins;++k){flux+=std::max(0.f,mag[k]-prevMag[k]);total+=mag[k];}
+            reset=flux>total*(1.05f-.85f*p.c);
+        }
+        const float analysisHop=phase?static_cast<float>(std::max<int64_t>(1,analysis-prevAnalysis)):1.f;
         const float decay=smear?std::exp(-1000.f*hop/(p.a*x.rate)):0.f;
         const float warp=formant?std::exp2(-p.a/12.f):1.f;
         for(unsigned k=0;k<bins;++k){
@@ -540,6 +674,19 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
                     m=wet_mix(m,smooth,p.c);
                 }
                 fft.unit(random_next(seed),re,im);re*=m;im*=m;
+            }else if(phase){
+                const float angle=std::atan2(im,re);
+                if(reset)synthPhase[k]=angle;
+                else{
+                    const auto wrap=[](float v) noexcept {return v-2*pi*std::floor(v/(2*pi)+.5f);};
+                    const float omega=2*pi*k/n;
+                    const float delta=wrap(angle-prevPhase[k]-omega*analysisHop);
+                    synthPhase[k]=wrap(synthPhase[k]+(omega+delta/analysisHop)*hop);
+                }
+                prevPhase[k]=angle;prevMag[k]=m;
+                // Phase lookup uses the shared FFT's roots; no per-bin sincos.
+                const int q=static_cast<int>(std::round(-synthPhase[k]*n/(2*pi)));
+                fft.unit(static_cast<unsigned>(q),re,im);re*=m;im*=m;
             }else if(smear){
                 aux[k]=std::max(m,aux[k]*decay);
                 const float desired=wet_mix(m,aux[k],p.c);
@@ -553,20 +700,21 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
                 const float gain=std::clamp(target/std::max(aux[k],1e-8f),.125f,8.f);
                 const float g=wet_mix(1.f,gain,p.c);re*=g;im*=g;
             }
-            if(k==0||k==hop){
+            if(k==0||k==half){
                 // DC/Nyquist bins of a real signal must be real. Preserve
                 // full magnitude under randomization by using a random sign.
-                if(random)re=std::copysign(m,re);
+                if(random||phase)re=std::copysign(m,re);
                 im=0;
             }
             z[2*k]=re;z[2*k+1]=im;
-            if(k&&k<hop){z[2*(n-k)]=re;z[2*(n-k)+1]=-im;}
+            if(k&&k<half){z[2*(n-k)]=re;z[2*(n-k)+1]=-im;}
         }
+        if(phase){prevAnalysis=analysis;firstPhase=false;}
         rc=fft.transform(z,true,h);if(rc!=Status::Ok)return rc;
         ++stats.inverse;
         for(unsigned j=0;j<n;++j){
-            const auto idx=static_cast<int64_t>(center)+j-hop;
-            if(idx>=0&&static_cast<std::size_t>(idx)<out)x.data[idx]+=z[2*j]*window[j];
+            const auto idx=center+j-half;
+            if(idx>=0&&static_cast<std::size_t>(idx)<out)x.data[idx]+=z[2*j]*window[j]*(phase?.5f:1.f);
         }
     }
     x.count=out;
@@ -678,7 +826,7 @@ bool already_finite(Kind k) noexcept {
     case Kind::Comb:case Kind::Diffusion:case Kind::Reverb:case Kind::Gate:case Kind::Compressor:
     case Kind::Limiter:case Kind::Transient:case Kind::Fade:
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
-    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:return true;
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:return true;
     }
     return false;
 }
@@ -985,7 +1133,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             return v*(1+e.a*difference);
         });
     }
-    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:return Status::Invalid;
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:return Status::Invalid;
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
         return grain_render(x,s,e,h);
     case Kind::Fade: {
@@ -1009,7 +1157,8 @@ bool modulatable(Kind k,unsigned p) noexcept {
     case Kind::PeakEq:case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf:
     case Kind::WaveShape:case Kind::HardClip:case Kind::Bitcrusher:case Kind::RateReduce:
     case Kind::Wavefolder:case Kind::Rectifier:case Kind::Slew:case Kind::Phaser:return true;
-    case Kind::PaulStretch:return p==2;
+    case Kind::PaulStretch:case Kind::PhaseVocoder:return p==2;
+    case Kind::Wsola:return p==1;
     case Kind::SpectralFreeze:return p==0;
     case Kind::SpectralSmear:case Kind::FormantShift:return p==0||p==2;
     default:return false;
@@ -1022,7 +1171,7 @@ std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
     for(unsigned i=0;i<d->parameterCount;++i){
         const auto& p=d->parameters[i];if(!std::isfinite(v[i])||v[i]<p.minimum||v[i]>p.maximum)return 0;
     }
-    return spectral_kind(e.kind)?spectral_workspace(e,rate,0):local_workspace(e,rate);
+    return spectral_kind(e.kind)?spectral_workspace(e,rate,0):e.kind==Kind::Wsola?3*wsola_points(e,rate,max_buffer_samples):local_workspace(e,rate);
 }
 void peak_limit(Buffer x,float ceiling) noexcept {
     if(!valid(x)||!std::isfinite(ceiling)) return;
@@ -1108,7 +1257,7 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
                 if(n>capacity) return Status::CapacityExceeded;
             }
             if(granular(e))n=grain_length(e,rate,n);
-            if(spectral(e))n=spectral_length(e,rate,n);
+            if(spectral(e)||wsola_active(e))n=spectral_length(e,rate,n);
             if(n>capacity)return Status::CapacityExceeded;
             peak=std::max(peak,n);
         }
@@ -1168,10 +1317,10 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
         }
         const auto workspace=required_workspace(chain[j],x.rate,x.count);
         SpectralStats fftStats{};
-        rc=spectral_kind(chain[j].kind)?spectral_render(x,s,chain[j],h,fftStats):apply(x,s,chain[j],h);
+        rc=spectral_kind(chain[j].kind)?spectral_render(x,s,chain[j],h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,s,chain[j],h,fftStats):apply(x,s,chain[j],h);
         if(rc==Status::Ok&&!spectral_kind(chain[j].kind)&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
-        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse});
+        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse,fftStats.wsolaFrames,fftStats.wsolaComparisons,fftStats.wsolaFilterTaps});
         if(rc!=Status::Ok) return rc;
     }
     // Fade the last part of the rendered take, bounded by inserted duration.

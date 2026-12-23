@@ -53,7 +53,7 @@ void core(){
 }
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==51);
+    assert(n==53);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
@@ -219,7 +219,7 @@ void expanded_tests(unsigned rate){
     // Exercise every new module at default and both parameter extremes.
     for(std::size_t k=17;k<count;++k){
         const auto& d=ds[k];
-        if(d.category==std::string("spectral"))continue; // dedicated preflight tests below
+        if(d.category==std::string("spectral")||d.kind==Kind::Wsola)continue; // dedicated preflight tests below
         for(int variant=-1;variant<=static_cast<int>(2*d.parameterCount);++variant){
             float p[3]={};
             for(unsigned j=0;j<d.parameterCount;++j){
@@ -345,7 +345,7 @@ void modulation_tests(unsigned rate){
     std::size_t dc=0;const auto* ds=descriptors(dc);unsigned targets=0;
     for(std::size_t j=0;j<dc;++j){
         const auto& d=ds[j];
-        if(d.category==std::string("spectral"))continue;
+        if(d.category==std::string("spectral")||d.kind==Kind::Wsola)continue;
         for(unsigned k=0;k<d.parameterCount;++k){
             if(!modulatable(d.kind,k))continue;
             ++targets;
@@ -480,13 +480,14 @@ void spectral_tests(unsigned rate){
             assert(m.scratchSamples==plan.scratchSamples);
             if(m.fftSize){
                 assert(m.fftSize>=256&&m.fftSize<=8192&&m.fftInverseFrames>0&&m.fftForwardFrames>0);
-                assert(m.fftInverseFrames==(x.count-1+m.fftSize/2-1)/(m.fftSize/2)+1);
+                const auto hop=m.fftSize/(e.kind==Kind::PhaseVocoder?4:2);
+                assert(m.fftInverseFrames==(x.count-1+hop-1)/hop+1+(e.kind==Kind::PhaseVocoder?2:0));
                 if(e.kind==Kind::SpectralFreeze&&!e.modulationCount)assert(m.fftForwardFrames==1);
             }
             for(std::size_t i=0;i<x.count;++i)assert(std::isfinite(a[i]));
         }
     }
-    assert(targets==6);
+    assert(targets==7);
     // Identity STFT reconstruction through the active formant path with
     // an automation lane whose endpoints span zero but whose envelope is .5.
     Fixture id(rate,rate/2,rate*6);tone(id.audio,731,.25f);
@@ -537,6 +538,76 @@ void spectral_tests(unsigned rate){
     Buffer one{a.data(),1,a.size(),rate},scratch{w.data(),0,w.size(),rate};
     assert(process(one,scratch,&follow,1)==Status::Ok&&one.count==rate/10);
     for(std::size_t i=0;i<one.count;++i)assert(std::isfinite(a[i]));
+}
+void time_pitch_tests(unsigned rate){
+    const std::size_t n=rate/2;
+    const Buffer noScratch{nullptr,0,0,rate};
+    // Ratio and semitones are independent. Compare the fundamental using
+    // a projection over a central region where window-boundary effects are absent.
+    for(float ratio:{.5f,1.f,1.5f,4.f})for(float semitones:{-12.f,0.f,12.f}){
+        Effect e{Kind::Wsola,ratio,semitones,40};
+        Fixture f(rate,n,rate*3);tone(f.audio,400);
+        const auto dry=f.samples;
+        ChainPlan plan{};assert(plan_chain(n,f.audio.capacity,rate,&e,1,plan)==Status::Ok);
+        assert(plan.outputSamples==static_cast<std::size_t>(n*ratio));
+        if(ratio==1&&semitones==0)assert(plan.scratchSamples==0);else assert(plan.scratchSamples>n&&plan.scratchSamples<=n+3*250);
+        NodeMetrics m{};Hooks hooks{&m,nullptr,nullptr,fft_node};
+        assert(process(f.audio,f.scratch,&e,1,hooks)==Status::Ok&&f.audio.count==plan.outputSamples);
+        if(ratio==1&&semitones==0){assert(f.samples==dry&&m.wsolaFrames==0);continue;}
+        assert(m.wsolaFrames>0&&m.wsolaComparisons>0);
+        if(semitones>0)assert(m.wsolaFilterTaps>0);else assert(m.wsolaFilterTaps==0);
+        const auto lo=f.audio.count/4,hi=f.audio.count*3/4;
+        const float target=400*std::exp2(semitones/12);
+        assert(harmonic(f.audio,target,lo,hi)>.12f);
+    }
+    for(float ratio:{.5f,1.5f,3.f}){
+        Effect e{Kind::PhaseVocoder,ratio,110,0};
+        Fixture f(rate,n,rate*3);tone(f.audio,400);
+        NodeMetrics m{};Hooks hooks{&m,nullptr,nullptr,fft_node};
+        assert(process(f.audio,f.scratch,&e,1,hooks)==Status::Ok&&f.audio.count==static_cast<std::size_t>(n*ratio));
+        assert(m.fftForwardFrames==m.fftInverseFrames&&m.fftSize);
+        assert(harmonic(f.audio,400,f.audio.count/4,f.audio.count*3/4)>.10f);
+    }
+    // A modulated pitch sweep stays precisely one take long. Use a constant
+    // plateau at each end to test the audible targets, not merely finiteness.
+    auto lane=ramp(1,-12,12);lane.pointCount=4;
+    lane.points[0]={0,0};lane.points[1]={.35f,0};lane.points[2]={.65f,1};lane.points[3]={1,1};
+    Effect sweep{Kind::Wsola,1,0,40,false,&lane,1};
+    Fixture f(rate,rate,rate*2);tone(f.audio,400);
+    assert(process(f.audio,f.scratch,&sweep,1)==Status::Ok&&f.audio.count==rate);
+    assert(harmonic(f.audio,200,rate/10,rate/4)>.12f);
+    assert(harmonic(f.audio,800,rate*3/4,rate*9/10)>.12f);
+    // Capacity and overlap are rejected before touching original samples.
+    Effect stretch{Kind::Wsola,4,0,40};
+    Fixture tiny(rate,n,n);tone(tiny.audio,400);const auto original=tiny.samples;
+    assert(process(tiny.audio,noScratch,&stretch,1)==Status::CapacityExceeded&&tiny.samples==original);
+    // Neutral mode requires no scratch; short and empty clips remain bounded.
+    Effect neutral{Kind::Wsola,1,0,40},pn{Kind::PhaseVocoder,1,80,1};
+    assert(process(tiny.audio,noScratch,&neutral,1)==Status::Ok&&tiny.samples==original);
+    assert(process(tiny.audio,noScratch,&pn,1)==Status::Ok&&tiny.samples==original);
+    for(auto effect:{stretch,Effect{Kind::Wsola,.5f,-12,20},Effect{Kind::PhaseVocoder,2,80,1}}){
+        Fixture shortClip(rate,1,rate);shortClip.samples[0]=.25f;
+        assert(process(shortClip.audio,shortClip.scratch,&effect,1)==Status::Ok);
+        assert(shortClip.audio.count>=1);
+        for(std::size_t i=0;i<shortClip.audio.count;++i)assert(std::isfinite(shortClip.samples[i]));
+        Fixture empty(rate,0,1);assert(process(empty.audio,noScratch,&effect,1)==Status::Ok&&empty.audio.count==0);
+    }
+    // Nonperiodic transient remains localized (no severe discontinuity); the
+    // alignment window is bounded, so repeated renders must be identical.
+    Fixture a(rate,n,rate*3),b(rate,n,rate*3);
+    for(std::size_t i=0;i<n;++i)a.samples[i]=b.samples[i]=(i>n/3&&i<n/3+rate/100)?.5f*std::sin(tau*800*i/rate):0;
+    Effect t{Kind::Wsola,2,0,40};
+    assert(process(a.audio,a.scratch,&t,1)==Status::Ok);
+    assert(process(b.audio,b.scratch,&t,1)==Status::Ok&&a.samples==b.samples);
+    assert(rms(a.audio,n/2,n)>.005f);
+    // Parameter extremes with exactly preflighted scratch.
+    for(float grain:{20.f,100.f})for(float pitch:{-12.f,12.f}){
+        Effect e{Kind::Wsola,1.7f,pitch,grain};ChainPlan p{};
+        assert(plan_chain(n,rate*3,rate,&e,1,p)==Status::Ok);
+        std::vector<float> audio(p.peakSamples),work(p.scratchSamples);
+        Buffer x{audio.data(),n,audio.size(),rate},s{work.data(),0,work.size(),rate};
+        tone(x,300);assert(process(x,s,&e,1)==Status::Ok&&x.count==p.outputSamples);
+    }
 }
 void conversion(){
     ResamplerWorkspace workspace{};
@@ -608,7 +679,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();fft_tests();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);}
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

@@ -50,4 +50,16 @@ with tempfile.TemporaryDirectory() as tmp:
             time=r["scenarios"]["middle"]["ms"]
             assert time>previous
             previous=time
+        for name,fx in (("wsola","wsola:ratio=1.5,semitones=8,grainMs=40"),("phaseVocoder","phaseVocoder:ratio=1.5,windowMs=80,transientReset=0.4")):
+            cmd=[renderer,str(d/"in.wav"),str(d/"out.wav"),"--rate",str(rate),
+                 "--no-trim","--fx",fx,"--overwrite"]
+            m=json.loads(subprocess.check_output(cmd,text=True))
+            n=m["nodes"][0]
+            r=estimate(m,trim=False)
+            if name=="wsola":
+                assert r["wsolaComparisons"]==n["wsolaComparisons"]>0
+                assert r["wsolaFilterTaps"]==n["wsolaFilterTaps"]>0
+                assert r["fftButterflies"]==0
+            else:
+                assert r["fftButterflies"]>0 and r["wsolaComparisons"]==0
 print("ESP scenario accounting: all six sample rates passed.")

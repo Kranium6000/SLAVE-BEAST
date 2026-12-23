@@ -2,7 +2,7 @@
 
 <img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
 
-**Chain Editor 0.10** — development snapshot, 2026-12-23.
+**Chain Editor 0.11** — development snapshot, 2026-12-23.
 
 ## Objective
 A standalone toy: press and hold any of six physical buttons, record mono audio,
@@ -16,9 +16,9 @@ regulated 5V supply. Exact received components, GPIO assignments, and power
 design must be verified before wiring. Battery regulator not yet ordered.
 
 ## Project layout
-- dsp: allocation-free, rate-aware C++ DSP core with 51 effect descriptors and 48 automatable parameters,
+- dsp: allocation-free, rate-aware C++ DSP core with 53 effect descriptors and 50 automatable parameters,
   automatic trim, bounded one-second effect tails with final fade, band-limited sample-rate conversion, PCM16 conversion,
-  cancellation and per-node timing hooks. See [DSP Core 0.10](docs/DSP_CORE.md).
+  cancellation and per-node timing hooks. See [DSP Core 0.11](docs/DSP_CORE.md).
 - desktop: native command-line WAV audition renderer, including JSON module catalog and host timing. See [Desktop Audition](docs/DESKTOP_AUDITION.md).
 - tools: preset bank adapter for the native renderer.
 - tests: host DSP and WAV/CLI integration tests; this is *not* an ESP benchmark.
@@ -40,7 +40,7 @@ Build with a C++17 compiler (or CMake): see [Desktop Audition](docs/DESKTOP_AUDI
 ## Graphical chain editor
 
 Build the renderer, then run `windows/launch_editor.cmd` with Python 3.10+
-(including Tkinter). Optional microphone dependency: `py -3 -m pip install -r windows/requirements.txt`. Rebuild the native renderer for 0.10. See [Editor setup](windows/README.md). Try the [sample-edit presets](docs/PRESET_SAMPLE_EDIT.json) or [expanded DSP presets](docs/PRESET_EXPANDED_DSP.json) or [granular presets](docs/PRESET_GRANULAR.json) or [automation presets](docs/PRESET_MODULATION.json) or [spectral presets](docs/PRESET_SPECTRAL.json) as separate banks. The editor is an
+(including Tkinter). Optional microphone dependency: `py -3 -m pip install -r windows/requirements.txt`. Rebuild the native renderer for 0.11. See [Editor setup](windows/README.md). Try the [sample-edit presets](docs/PRESET_SAMPLE_EDIT.json) or [expanded DSP presets](docs/PRESET_EXPANDED_DSP.json) or [granular presets](docs/PRESET_GRANULAR.json) or [automation presets](docs/PRESET_MODULATION.json) or [spectral presets](docs/PRESET_SPECTRAL.json) or [time/pitch presets](docs/PRESET_TIME_PITCH.json) as separate banks. The editor is an
 offline prototype; native Windows GUI and playback are not yet tested.
 
 ## Windows development setup

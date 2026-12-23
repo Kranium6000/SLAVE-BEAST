@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id":0,"name":"Original","processingSampleRate":48000,"chain":[]},
+    {"id":1,"name":"Giant","processingSampleRate":24000,"chain":[
+      {"type":"wsola","ratio":1.55,"semitones":-9,"grainMs":50},
+      {"type":"formantShift","semitones":-3,"windowMs":80,"mix":0.65},
+      {"type":"waveshape","drive":2,"mix":0.25}
+    ]},
+    {"id":2,"name":"Small Beast","processingSampleRate":24000,"chain":[
+      {"type":"wsola","ratio":0.85,"semitones":9,"grainMs":35},
+      {"type":"highpass","frequencyHz":150}
+    ]},
+    {"id":3,"name":"Melting Voice","processingSampleRate":16000,"chain":[
+      {"type":"wsola","ratio":1.25,"semitones":0,"grainMs":45,"modulation":{
+        "semitones":{"source":"envelope","from":-12,"to":10,"curve":"smooth","points":[[0,1],[0.65,0],[1,0.2]]}
+      }},
+      {"type":"chorus","frequencyHz":0.9,"depthMs":3,"mix":0.3}
+    ]},
+    {"id":4,"name":"Slow Motion","processingSampleRate":16000,"chain":[
+      {"type":"phaseVocoder","ratio":2,"windowMs":85,"transientReset":0.6}
+    ]},
+    {"id":5,"name":"Spectral Lurch","processingSampleRate":16000,"chain":[
+      {"type":"crop","start":0,"end":0.4},
+      {"type":"phaseVocoder","ratio":3,"windowMs":130,"transientReset":0.5,"modulation":{
+        "transientReset":{"source":"envelope","from":0,"to":0.8,"points":[[0,1],[0.5,0],[1,0.1]]}
+      }},
+      {"type":"ring","frequencyHz":43,"mix":0.35},
+      {"type":"reverb","size":1,"decaySeconds":1.2,"mix":0.4}
+    ]}
+  ],
+  "maxRecordingSeconds":8,
+  "maxOutputSeconds":16,
+  "latencyBudgetMs":1000,
+  "captureSampleRate":48000
+}

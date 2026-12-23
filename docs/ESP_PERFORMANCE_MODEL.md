@@ -52,3 +52,7 @@ Active lanes are charged extra hypothetical per-sample costs plus control-tick c
 ## FFT extension (0.10, model v4)
 
 Actual forward and inverse FFT counts and FFT size feed butterfly estimates (N/2 * log2(N) per transform). Frame work and initialization are charged separately. Cycle coefficients are hypothetical, not measured on ESP hardware.
+
+## Time/pitch extension (0.11, model v5)
+
+WSOLA reports actual overlap correlation sample comparisons, FIR tap multiplies and synthesis frame counts. Phase vocoder uses actual FFT counts plus a separate phase-analysis charge per bin. Coefficients remain hypothetical, not measured on ESP hardware.

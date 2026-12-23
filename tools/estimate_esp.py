@@ -29,6 +29,8 @@ GROUPS = [
     ("reverb", (100, 200, 400)),
     ("timeStretch pitchShift grainCloud grainFreeze", (80, 160, 320)),
     ("paulStretch spectralFreeze spectralSmear formantShift", (12,24,48)),
+    ("phaseVocoder", (12,24,48)),
+    ("wsola", (32,64,128)),
 ]
 NODE_COST = {name: cost for names, cost in GROUPS for name in names.split()}
 PROFILES = ("fast", "middle", "slow")
@@ -85,6 +87,13 @@ def estimate(m, *, trim=True, clock=CLOCK):
                 cycles += fft_size*(200,500,1000)[i]
                 cycles += inverse*lanes*(250,500,1000)[i]
                 if lanes:cycles+=count*(8,16,32)[i] # optional follower scan
+                if name=="phaseVocoder":
+                    cycles += (fft_size//2+1)*inverse*(100,220,440)[i]
+            elif name=="wsola":
+                cycles += node.get("wsolaComparisons",0)*(24,48,96)[i]
+                cycles += node.get("wsolaFilterTaps",0)*(4,8,16)[i]
+                cycles += node.get("wsolaFrames",0)*(300,600,1200)[i]
+                if lanes:cycles += node.get("wsolaFrames",0)*lanes*(250,500,1000)[i]+count*(8,16,32)[i]
             elif lanes:
                 cycles += count*lanes*(18,36,72)[i]
                 cycles += math.ceil(count/max(1,rate//1000))*lanes*(250,500,1000)[i]
@@ -105,9 +114,9 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "kernel": 64*64*4+16,
         "automationLanes": sum(node.get("modulationLanes",0) for node in m["nodes"])*172,
     }
-    return {"model": "uncalibrated-scenarios-v4", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v5", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
-            "fftButterflies": fft_butterflies,"srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
+            "fftButterflies": fft_butterflies,"wsolaComparisons":sum(n.get("wsolaComparisons",0) for n in m["nodes"]),"wsolaFilterTaps":sum(n.get("wsolaFilterTaps",0) for n in m["nodes"]),"srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
             "bufferBytes": memory, "bufferBytesTotal": sum(memory.values())}
 
 

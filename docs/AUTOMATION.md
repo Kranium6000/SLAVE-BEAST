@@ -110,3 +110,7 @@ final authority. Device firmware remains a bring-up probe.
 ## Spectral extension (0.10)
 
 48 total modulation targets. The six new spectral targets evaluate per STFT synthesis frame, rather than at time-domain control ticks. See [SPECTRAL.md](SPECTRAL.md).
+
+## Time/pitch extension (0.11)
+
+50 targets in total. WSOLA semitones and phase-vocoder transient reset are evaluated once per synthesis frame, using normalized output time. Duration ratio remains static.

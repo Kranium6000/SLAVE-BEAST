@@ -159,3 +159,5 @@ real speaker until exact board/module are confirmed. App editor need not wait
 for all effects; descriptors and versioning let new nodes appear automatically.
 
 **0.10 update:** Shared FFT/STFT, Paulstretch-inspired stretch, spectral freeze, spectral smear and approximate formant-envelope warp are implemented. Six additional frame-rate modulation targets. More advanced phase-vocoder/WSOLA and independent formant separation remain future work; see [SPECTRAL.md](SPECTRAL.md).
+
+**0.11 update:** Independent pitch/time WSOLA and phase-vocoder stretch with simple onset phase reset are implemented. Next: transient-based sample slicing and event-aware edits, additional routing and device integration. Advanced phase locking, transparent formant separation and actual hardware profiling remain open. See [TIME_PITCH.md](TIME_PITCH.md).

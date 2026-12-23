@@ -1,4 +1,4 @@
-# DSP Core 0.10 — portable foundation
+# DSP Core 0.11 — portable foundation
 
 Implemented and tested on the host. ESP build, timing and physical audio remain
 unverified. The firmware remains a bring-up probe, not the soundbox firmware.
@@ -221,3 +221,7 @@ ESP bring-up, per-component profiling and graph scheduling.
 ## Spectral (0.10)
 
 51 effect types and 48 continuous modulation targets. Shared FFT/STFT, four spectral processors and frame-rate modulation: see [Spectral processing](SPECTRAL.md).
+
+## Time/pitch (0.11)
+
+53 effect types, 50 modulation targets. WSOLA with independent pitch/length, and phase-vocoder stretch with onset phase reset. See [Time and pitch](TIME_PITCH.md).

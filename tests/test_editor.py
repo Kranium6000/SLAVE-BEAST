@@ -16,7 +16,7 @@ import capture
 renderer = str(Path(sys.argv[1]).resolve())
 rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-assert len(bank["buttons"]) == 6 and len(modules) == 51
+assert len(bank["buttons"]) == 6 and len(modules) == 53
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
 for log in (True, False):
@@ -136,6 +136,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert bool(ffts)==(i!=0)
         if i==2: assert ffts[0]["fftForwardFrames"]==1
         if i==5: assert ffts[0]["fftForwardFrames"]>1
+    time_pitch=model.read_bank(model.ROOT/"docs"/"PRESET_TIME_PITCH.json",rates,modules)
+    model.save_bank(folder/"time-pitch.json",time_pitch,rates,modules)
+    assert model.read_bank(folder/"time-pitch.json",rates,modules)==time_pitch
+    for i in range(6):
+        wet,m=folder/f"time-pitch-{i}.wav",folder/f"time-pitch-{i}.json"
+        subprocess.run(model.render_command(renderer,time_pitch,i,source,wet,m,dry=folder/f"time-pitch-{i}-dry.wav"),check=True,capture_output=True)
+        data=json.loads(m.read_text())
+        assert data["outputSamples"]>0 and data["outputEnvelope"]
+        if i in (1,2,3): assert data["nodes"][0]["wsolaFrames"]>0 and data["nodes"][0]["wsolaComparisons"]>0
+        if i==4: assert data["nodes"][0]["fftForwardFrames"]>0
     # Long Windows command lines are compacted into an owned temporary sidecar.
     big=copy.deepcopy(automation)
     points=[[i/15,(i%3)/2] for i in range(16)]
@@ -155,4 +165,4 @@ with tempfile.TemporaryDirectory() as tmp:
     node["modulation"]["frequencyHz"]["to"]=10000
     assert model.clip_modulation(node,"frequencyHz",0,3920)==1
     assert node["modulation"]["frequencyHz"]["to"]==3920
-print("Editor model and all six six-preset banks passed")
+print("Editor model and all seven six-preset banks passed")
