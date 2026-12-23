@@ -1,0 +1,38 @@
+"""Verify stage accounting against renderer sample counts, not host timings."""
+import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"tools"))
+from estimate_esp import estimate, fixture, model, NODE_COST, PROFILES
+
+renderer = str(Path(sys.argv[1]).resolve())
+rates, modules = model.catalog(renderer)
+assert set(modules) == set(NODE_COST)
+with tempfile.TemporaryDirectory() as tmp:
+    d = Path(tmp)
+    fixture(d/"in.wav", .2)
+    for rate in rates:
+        cmd = [renderer, str(d/"in.wav"), str(d/"out.wav"), "--rate", str(rate),
+               "--no-trim", "--fx", "rate:ratio=0.5", "--fx", "reverb", "--overwrite"]
+        m = json.loads(subprocess.check_output(cmd, text=True))
+        r = estimate(m, trim=False)
+        assert not r["deviceBenchmark"]
+        assert r["srcTaps"] == (64*(m["preparedSamples"]+m["outputSamples"]) if rate!=48000 else 0)
+        assert r["kernelBuilds"] == (2 if rate!=48000 else 0)
+        assert r["outputSamples"] > r["sourceSamples"]
+        assert r["bufferBytesTotal"] == sum(r["bufferBytes"].values())
+        times = [r["scenarios"][p]["ms"] for p in PROFILES]
+        assert 0 < times[0] < times[1] < times[2]
+        for p in PROFILES:
+            s = r["scenarios"][p]
+            assert abs(sum(s["stageMs"].values())-s["ms"]) < 1e-8
+        m2 = copy.deepcopy(m)
+        m2["timingMs"] = {"total": 999999}
+        assert r == estimate(m2, trim=False)
+        assert estimate(m)["scenarios"]["middle"]["ms"] > times[1]
+print("ESP scenario accounting: all six sample rates passed.")
