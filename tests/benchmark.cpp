@@ -53,4 +53,17 @@ int main(){
         if(rc!=Status::Ok)std::abort();
         return time;
     })<<" ms\n";
+    // Cold setup cost includes a short clip and fresh workspace each run.
+    // The sample count and rate match between engine versions.
+    for(unsigned rate:{8000u,16000u,24000u,32000u}){
+        std::vector<float> a(4800,.2f),b(4800);
+        const auto ms=median([&]{
+            ResamplerWorkspace cold;
+            Buffer x{a.data(),a.size(),a.size(),48000},y{b.data(),0,b.size(),rate};
+            const auto t=Clock::now();
+            if(resample(x,y,rate,cold)!=Status::Ok)std::abort();
+            return elapsed(t);
+        },101);
+        std::cout<<"48→"<<rate<<" Hz cold SRC, 100 ms input: "<<ms*1000<<" us\n";
+    }
 }

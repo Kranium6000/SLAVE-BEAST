@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 
 namespace soundbox {
 namespace {
@@ -50,7 +51,11 @@ constexpr Descriptor registry[] = {
     {Kind::Compressor,"compressor","dynamics",1,3,{{"thresholdDb","dB",-60,0,-18,false},{"ratio","x",1,20,4,false},{"releaseMs","ms",5,500,80,false}},false,false},
     {Kind::Limiter,"limiter","dynamics",1,2,{{"thresholdDb","dB",-40,0,-6,false},{"releaseMs","ms",5,500,60,false},unused},false,false},
     {Kind::Transient,"transient","dynamics",1,3,{{"amount","ratio",-1,1,0.5f,false},{"attackMs","ms",0.1f,20,2,false},{"releaseMs","ms",5,200,30,false}},false,false},
-    {Kind::Fade,"fade","utility",1,2,{{"fadeInMs","ms",0,1000,10,false},{"fadeOutMs","ms",0,1000,100,false},unused},false,true}
+    {Kind::Fade,"fade","utility",1,2,{{"fadeInMs","ms",0,1000,10,false},{"fadeOutMs","ms",0,1000,100,false},unused},false,true},
+    {Kind::TimeStretch,"timeStretch","granular",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"grainMs","ms",10,200,40,false},{"pitchRatio","x",0.5f,2,1,false}},true,true},
+    {Kind::PitchShift,"pitchShift","granular",1,3,{{"semitones","st",-12,12,-5,false},{"grainMs","ms",10,200,40,false},{"mix","ratio",0,1,1,false}},false,true},
+    {Kind::GrainCloud,"grainCloud","granular",1,3,{{"spreadMs","ms",0,1000,120,false},{"grainMs","ms",10,200,65,false},{"pitchRatio","x",0.5f,2,0.8f,false}},false,true},
+    {Kind::GrainFreeze,"grainFreeze","granular",1,3,{{"position","ratio",0,1,0.5f,false},{"grainMs","ms",10,200,80,false},{"durationSeconds","s",0.1f,3,1.5f,false}},true,true}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -190,6 +195,72 @@ std::size_t local_workspace(Effect e,unsigned rate) noexcept {
     default:return 0;
     }
 }
+bool granular(Effect e) noexcept {
+    return (e.kind==Kind::TimeStretch&&(e.a!=1||e.c!=1)) ||
+           (e.kind==Kind::PitchShift&&e.a!=0&&e.c!=0) ||
+           (e.kind==Kind::GrainCloud&&(e.a!=0||e.c!=1)) || e.kind==Kind::GrainFreeze;
+}
+std::size_t required_workspace(Effect e,unsigned rate,std::size_t n) noexcept {
+    return n ? (granular(e)?n:local_workspace(e,rate)) : 0;
+}
+std::size_t grain_length(Effect e,unsigned rate,std::size_t n) noexcept {
+    if(!n)return 0;
+    if(e.kind==Kind::TimeStretch)return static_cast<std::size_t>(std::ceil(n*static_cast<double>(e.a)));
+    if(e.kind==Kind::GrainFreeze)return samples_ms(e.c*1000.f,rate);
+    return n;
+}
+float interpolate(const float* a,std::size_t n,float p) noexcept {
+    p=std::clamp(p,0.f,static_cast<float>(n-1));
+    const auto k=static_cast<std::size_t>(p);
+    const float f=p-static_cast<float>(k);
+    if(f==0||k+1>=n)return a[k];
+    return a[k]+f*(a[k+1]-a[k]);
+}
+// Two overlapping grains, complementary linear windows, no window table or
+// output accumulation buffer. Random positions are deterministic per render.
+Status grain_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h) noexcept {
+    const auto n=x.count;
+    if(!n||!granular(e))return Status::Ok;
+    auto* src=scratch.data;
+    for(std::size_t i=0;i<n;++i){if(checkpoint(h,i))return Status::Cancelled;src[i]=x.data[i];}
+    const auto out=grain_length(e,x.rate,n);
+    const float pitch=e.kind==Kind::PitchShift?std::exp2(e.a/12.f):e.kind==Kind::GrainFreeze?1.f:e.c;
+    const auto desiredHop=std::max<std::size_t>(1,samples_ms(e.b,x.rate)/2);
+    const auto hop=std::max<std::size_t>(1,std::min(desiredHop,static_cast<std::size_t>((n-1)/(2.f*pitch))));
+    const float stretch=e.kind==Kind::TimeStretch?e.a:1.f;
+    const float sourceSpan=2.f*hop*pitch;
+    const float maxStart=std::max(0.f,static_cast<float>(n-1)-sourceSpan);
+    const float invHop=1.f/hop;
+    uint32_t seed=0x5beef123u;
+    const auto start=[&](float base) noexcept {
+        float center=e.kind==Kind::GrainFreeze?e.a*(n-1):base/stretch+hop/stretch;
+        if(e.kind==Kind::GrainCloud){
+            const float random=static_cast<float>(random_next(seed)>>8)*(1.f/16777216.f);
+            center+=(2.f*random-1.f)*e.a*x.rate/1000.f;
+        }
+        return std::clamp(center-sourceSpan*.5f,0.f,maxStart);
+    };
+    float prev=start(-static_cast<float>(hop));
+    if(e.kind!=Kind::GrainFreeze&&e.kind!=Kind::GrainCloud)prev=-static_cast<float>(hop)*pitch;
+    for(std::size_t base=0;base<out;base+=hop){
+        if(cancelled(h))return Status::Cancelled;
+        const float curr=start(static_cast<float>(base));
+        const auto len=std::min(hop,out-base);
+        for(std::size_t j=0;j<len;++j){
+            if(checkpoint(h,j))return Status::Cancelled;
+            const float pos=j*pitch,w=j*invHop;
+            const float a=interpolate(src,n,prev+hop*pitch+pos);
+            const float b=interpolate(src,n,curr+pos);
+            float v=wet_mix(a,b,w);
+            if(e.kind==Kind::PitchShift)v=wet_mix(src[base+j],v,e.c);
+            if(!std::isfinite(v))return Status::NonFinite;
+            x.data[base+j]=v;
+        }
+        prev=curr;
+    }
+    x.count=out;
+    return Status::Ok;
+}
 bool has_tail(Effect e) noexcept {
     return (e.kind==Kind::Echo&&e.b!=0)||(e.kind==Kind::Comb&&e.c!=0)||
            (e.kind==Kind::Diffusion&&e.c!=0)||(e.kind==Kind::Reverb&&e.c!=0);
@@ -207,7 +278,8 @@ bool already_finite(Kind k) noexcept {
     case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf:case Kind::DCBlock:
     case Kind::Tremolo:case Kind::Chorus:case Kind::Vibrato:case Kind::Flanger:case Kind::Phaser:
     case Kind::Comb:case Kind::Diffusion:case Kind::Reverb:case Kind::Gate:case Kind::Compressor:
-    case Kind::Limiter:case Kind::Transient:case Kind::Fade:return true;
+    case Kind::Limiter:case Kind::Transient:case Kind::Fade:
+    case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:return true;
     }
     return false;
 }
@@ -238,16 +310,13 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
     }
     case Kind::Rate: {
         if(!n || e.a==1) break;
-        // Linear varispeed remains a lightweight/lo-fi effect. Downsampling the
-        // engine rate itself uses the separately anti-aliased resampler.
-        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; s.data[i]=a[i];}
+        // A contraction reads forward, an expansion backwards. Neither can
+        // overwrite a source sample before it is read; no full-input scratch.
         x.count=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
-        for(std::size_t i=0;i<x.count;++i){
-            if(checkpoint(h,i)) return Status::Cancelled;
-            const float p=std::min(static_cast<float>(i)*e.a,static_cast<float>(n-1));
-            const auto k=static_cast<std::size_t>(p);
-            const auto l=std::min(k+1,n-1);
-            const auto v=s.data[k]+(p-static_cast<float>(k))*(s.data[l]-s.data[k]);
+        for(std::size_t j=0;j<x.count;++j){
+            if(checkpoint(h,j))return Status::Cancelled;
+            const auto i=e.a<1?x.count-1-j:j;
+            const float v=interpolate(a,n,static_cast<float>(i)*e.a);
             if(!std::isfinite(v))return Status::NonFinite;
             a[i]=v;
         } break;
@@ -524,6 +593,8 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             return v*(1+e.a*difference);
         });
     }
+    case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
+        return grain_render(x,s,e,h);
     case Kind::Fade: {
         auto rc=edge_fades(a,n,samples_ms(e.a,rate),true,false,h);
         if(rc!=Status::Ok)return rc;
@@ -552,10 +623,11 @@ void peak_limit(Buffer x,float ceiling) noexcept {
     const float g=peak>ceiling?ceiling/peak:1.f;
     for(std::size_t i=0;i<x.count;++i) x.data[i]*=g;
 }
-Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Hooks& h,
-               const TailConfig& tail,TailResult* result) noexcept {
-    if(result)*result={};
-    if(!valid(x)||(count&&!chain)||count>max_chain_nodes||
+Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
+                  const Effect* chain,std::size_t count,ChainPlan& result,const Hooks& h,
+                  const TailConfig& tail,std::size_t scratchLimit) noexcept {
+    result={};
+    if(!supported_rate(rate)||inputSamples>capacity||capacity>max_buffer_samples||scratchLimit>max_buffer_samples||(count&&!chain)||count>max_chain_nodes||
        !std::isfinite(tail.durationMs)||tail.durationMs<0||tail.durationMs>10000||
        !std::isfinite(tail.fadeMs)||tail.fadeMs<0||tail.fadeMs>10000) return Status::Invalid;
     // Keep a single decay window, so multiple echo nodes do not accumulate silence.
@@ -570,29 +642,27 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
         const float values[]={e.a,e.b,e.c};
         for(unsigned i=0;i<d->parameterCount;++i){
             const auto& p=d->parameters[i]; const auto v=values[i];
-            const float maximum=p.nyquistBound?std::min(p.maximum,x.rate*0.49f):p.maximum;
+            const float maximum=p.nyquistBound?std::min(p.maximum,rate*0.49f):p.maximum;
             if(!std::isfinite(v)||v<p.minimum||v>maximum||(p.integer&&std::floor(v)!=v)) return Status::Invalid;
         }
         if(e.kind==Kind::Crop&&e.a>=e.b) return Status::Invalid;
         if(e.kind==Kind::Slice&&e.b>e.a) return Status::Invalid;
-        if(e.kind==Kind::Rate&&e.a!=1&&(!valid(s)||s.rate!=x.rate||overlap(s,x))) return Status::Invalid;
         if(tailNode==count&&has_tail(e)) tailNode=j;
     }
     const auto plan=[&](std::size_t extra) noexcept {
-        std::size_t n=x.count;
+        std::size_t n=inputSamples,peak=n,scratch=0;
         for(std::size_t j=0;j<count;++j){
             if(cancelled(h)) return Status::Cancelled;
             const auto e=chain[j];
             if(e.bypass) continue;
             if(j==tailNode&&n){
-                if(extra>x.capacity-n) return Status::CapacityExceeded;
+                if(extra>capacity-n) return Status::CapacityExceeded;
                 n+=extra;
             }
-            const auto required=local_workspace(e,x.rate);
-            if(n&&required){
-                if(!valid(s)||s.rate!=x.rate||overlap(s,x))return Status::Invalid;
-                if(required>s.capacity)return Status::CapacityExceeded;
-            }
+            peak=std::max(peak,n);
+            const auto required=required_workspace(e,rate,n);
+            if(required>scratchLimit)return Status::CapacityExceeded;
+            scratch=std::max(scratch,required);
             if(e.kind==Kind::Crop) n=crop_last(n,e.b)-crop_first(n,e.a);
             if(e.kind==Kind::Slice){
                 const auto div=static_cast<std::size_t>(e.a),idx=static_cast<std::size_t>(e.b);
@@ -600,21 +670,24 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             }
             if(e.kind==Kind::Repeat||e.kind==Kind::PingPong){
                 const auto passes=static_cast<std::size_t>(e.a);
-                if(n>x.capacity/passes)return Status::CapacityExceeded;
+                if(n>capacity/passes)return Status::CapacityExceeded;
                 n*=passes;
             }
             if(e.kind==Kind::Rate&&e.a!=1){
-                if(n>s.capacity) return Status::CapacityExceeded;
                 n=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
-                if(n>x.capacity) return Status::CapacityExceeded;
+                if(n>capacity) return Status::CapacityExceeded;
             }
+            if(granular(e))n=grain_length(e,rate,n);
+            if(n>capacity)return Status::CapacityExceeded;
+            peak=std::max(peak,n);
         }
+        result={peak,scratch,n,extra,0};
         return Status::Ok;
     };
     // A chain that already exceeds capacity remains invalid. An optional tail
     // must not make an otherwise valid dry-length chain fail.
     auto rc=plan(0); if(rc!=Status::Ok) return rc;
-    const auto requested=tailNode<count&&x.count?samples_ms(tail.durationMs,x.rate):0;
+    const auto requested=tailNode<count&&inputSamples?samples_ms(tail.durationMs,rate):0;
     std::size_t padded=requested;
     if(padded){
         rc=plan(padded);
@@ -633,6 +706,22 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             padded=lo;
         }
     }
+    // A failed trial must not leave the plan for a different tail.
+    rc=plan(padded);
+    if(rc==Status::Ok)result.requestedTailSamples=requested;
+    return rc;
+}
+Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Hooks& h,
+               const TailConfig& tail,TailResult* result) noexcept {
+    if(result)*result={};
+    if(!valid(x))return Status::Invalid;
+    ChainPlan planned{};
+    const auto available=valid(s)&&s.rate==x.rate&&!overlap(s,x)?s.capacity:0;
+    auto rc=plan_chain(x.count,x.capacity,x.rate,chain,count,planned,h,tail,available);
+    if(rc!=Status::Ok)return rc;
+    const auto padded=planned.tailSamples,requested=planned.requestedTailSamples;
+    std::size_t tailNode=count;
+    for(std::size_t j=0;j<count;++j)if(!chain[j].bypass&&has_tail(chain[j])){tailNode=j;break;}
     rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
     std::size_t applied=0;
     for(std::size_t j=0;j<count;++j){
@@ -646,10 +735,10 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             }
             x.count+=padded; applied=padded;
         }
+        const auto workspace=required_workspace(chain[j],x.rate,x.count);
         rc=apply(x,s,chain[j],h);
         if(rc==Status::Ok&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
-        const auto workspace=chain[j].kind==Kind::Rate&&chain[j].a!=1?before:local_workspace(chain[j],x.rate);
         if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace});
         if(rc!=Status::Ok) return rc;
     }
@@ -719,8 +808,25 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
         constexpr int half=ResamplerWorkspace::taps/2;
         const float cutoff=0.45f*std::min(1.f,static_cast<float>(target)/in.rate);
         if(work.cachedCutoff!=cutoff){
-            work.cachedCutoff=-1.f;
+            work.cachedCutoff=cutoff;
+            work.cachedPhases=0;
+        }
+        const unsigned period=target/std::gcd(in.rate,target);
+        // For common integer/rational audio ratios only 1–6 of 64 phases
+        // are visited. Preserve the exact old phase mapping and coefficients.
+        uint64_t required=0;
+        if(period>=64)required=~uint64_t{0};
+        else {
+            unsigned rem=0;
+            for(unsigned i=0;i<period;++i){
+                required|=uint64_t{1}<<(rem*ResamplerWorkspace::phases/target);
+                rem=(rem+in.rate%target)%target;
+            }
+        }
+        if((work.cachedPhases&required)!=required){
             for(unsigned p=0;p<ResamplerWorkspace::phases;++p){
+                const auto bit=uint64_t{1}<<p;
+                if(!(required&bit)||(work.cachedPhases&bit))continue;
                 if(cancelled(h)) return Status::Cancelled;
                 float sum=0;const float frac=static_cast<float>(p)/ResamplerWorkspace::phases;
                 for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
@@ -732,8 +838,8 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
                 }
                 const float inv=1.f/sum;
                 for(unsigned k=0;k<ResamplerWorkspace::taps;++k) work.kernel[p][k]*=inv;
+                work.cachedPhases|=bit;
             }
-            work.cachedCutoff=cutoff;
         }
         // Exact rational phase advance. Avoid per-sample 64-bit division on MCU.
         const unsigned step=in.rate/target,remStep=in.rate%target;

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id": 0, "name": "Original", "processingSampleRate": 48000, "chain": []},
+    {"id": 1, "name": "Slow Creature", "processingSampleRate": 24000, "chain": [
+      {"type": "timeStretch", "ratio": 1.6, "grainMs": 55, "pitchRatio": 0.75},
+      {"type": "lowpass", "frequencyHz": 3500}
+    ]},
+    {"id": 2, "name": "Gremlin", "processingSampleRate": 24000, "chain": [
+      {"type": "pitchShift", "semitones": 7, "grainMs": 28, "mix": 1},
+      {"type": "waveshape", "drive": 2, "mix": 0.35}
+    ]},
+    {"id": 3, "name": "Shattered", "processingSampleRate": 16000, "chain": [
+      {"type": "grainCloud", "spreadMs": 180, "grainMs": 22, "pitchRatio": 1.3},
+      {"type": "comb", "delayMs": 13, "feedback": 0.6, "mix": 0.5}
+    ]},
+    {"id": 4, "name": "Possessed", "processingSampleRate": 24000, "chain": [
+      {"type": "pitchShift", "semitones": -9, "grainMs": 65, "mix": 0.85},
+      {"type": "ring", "frequencyHz": 43, "mix": 0.35},
+      {"type": "diffusion", "delayMs": 41, "coefficient": 0.6, "mix": 0.5}
+    ]},
+    {"id": 5, "name": "Eternal", "processingSampleRate": 16000, "chain": [
+      {"type": "grainFreeze", "position": 0.5, "grainMs": 110, "durationSeconds": 3},
+      {"type": "chorus", "frequencyHz": 0.6, "depthMs": 8, "mix": 0.5},
+      {"type": "reverb", "size": 1.3, "decaySeconds": 2, "mix": 0.55}
+    ]}
+  ],
+  "maxRecordingSeconds": 8,
+  "maxOutputSeconds": 16,
+  "latencyBudgetMs": 1000,
+  "captureSampleRate": 48000
+}

@@ -35,7 +35,8 @@ NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "lowShelf":"Low Shelf","highShelf":"High Shelf","dcBlock":"DC Block",
          "tremolo":"Tremolo","chorus":"Chorus","vibrato":"Vibrato","flanger":"Flanger",
          "phaser":"Phaser","comb":"Comb","diffusion":"Diffusion","reverb":"Reverb",
-         "gate":"Gate","compressor":"Compressor","limiter":"Limiter","transient":"Transient Shaper","fade":"Fade"}
+         "gate":"Gate","compressor":"Compressor","limiter":"Limiter","transient":"Transient Shaper","fade":"Fade",
+         "timeStretch":"Granular Stretch","pitchShift":"Granular Pitch","grainCloud":"Grain Cloud","grainFreeze":"Grain Freeze"}
 LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
           "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
@@ -44,7 +45,9 @@ LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay"
           "fullWave":"Full-wave blend","riseMs":"Rise time","order":"Harmonic order",
           "offset":"Offset","depth":"Depth","depthMs":"Depth","size":"Room size",
           "decaySeconds":"Decay","thresholdDb":"Threshold","attackMs":"Attack",
-          "releaseMs":"Release","amount":"Amount","fadeInMs":"Fade in","fadeOutMs":"Fade out"}
+          "releaseMs":"Release","amount":"Amount","fadeInMs":"Fade in","fadeOutMs":"Fade out",
+          "grainMs":"Grain length","pitchRatio":"Pitch ratio","semitones":"Semitones","spreadMs":"Position spread",
+          "position":"Source position","durationSeconds":"Duration"}
 
 
 def title(kind):

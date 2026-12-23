@@ -1,4 +1,4 @@
-# DSP Core 0.2 — portable foundation
+# DSP Core 0.8 — portable foundation
 
 Implemented and tested on the host. ESP build, timing and physical audio remain
 unverified. The firmware remains a bring-up probe, not the soundbox firmware.
@@ -23,7 +23,7 @@ Nyquist bounds and length-change flags. The wholeBuffer flag distinguishes
 operations requiring a full take from those that can eventually be streamed;
 the current process() renders one buffer and does NOT preserve state across
 calls. Bypass supported. UI parameter descriptors are C++ metadata only;
-serialization and Windows implementation are still pending.
+the Windows editor consumes the native descriptors.
 
 | ID | Parameters | Behavior |
 |---|---|---|
@@ -45,7 +45,7 @@ serialization and Windows implementation are still pending.
 | shuffle | sliceMs, seed, fadeMs | deterministic full-slice permutation, short remainder kept |
 | pingPong | passes, decay, fadeMs | alternating forward/reverse passes |
 
-The original and sample-edit types are first implementations. Advanced pitch/formant, granular, spectral/Paulstretch, feedback routing,
+The original and sample-edit types are first implementations. Advanced pitch/formant, spectral/Paulstretch, feedback routing,
 random/automation and streaming nodes remain planned.
 
 ## Automatic trim
@@ -90,24 +90,55 @@ Initial finite checks and cancellation remain. Coefficients and feedback
 gains are computed once per node. Delay/reverb use **only** the existing
 caller-owned scratch buffer; their exact local scratch demand is preflighted
 via workspace_samples(), and per-node metrics report scratchSamples.
-Rate reports its dynamic copy requirement separately. Scratch is reused
-serially; no allocations in process(). The desktop renderer also allocates only
-the largest node-local scratch requirement (full buffer only for varispeed). A 48 kHz, size-2 reverb needs around
+Scratch is reused serially; no allocations in process(). In 0.8 the shared
+plan_chain() computes exact scratch for the current take, including granular
+input copies; varispeed needs no scratch. A 48 kHz, size-2 reverb needs around
 60 KiB of node-local scratch, not a second full audio buffer.
 
 SRC retains the same 64-phase/64-tap filter design. It caches the last
 cutoff-specific kernel, advances exact rational positions with integer
 increments instead of per-sample 64-bit divide, and uses an unclamped
-contiguous inner loop away from edges. Cancelled kernel construction
-invalidates cache. No fast-math, reduced precision or shortened filter.
+contiguous inner loop away from edges. Cancelled kernel construction leaves only completed phases valid. No fast-math, reduced precision or shortened filter.
 
 Host-only reproducible benchmark: compile tests/benchmark.cpp with -O2 and
 -Idsp, compare identical common chain and SRC before/after. One measured
 run (median of nine repeated 8-second inputs): 24 kHz chain 4.61 → 3.66 ms,
 48 kHz chain 9.81 → 9.09 ms; SRC 24→48 kHz 24.34 → 21.97 ms.
 Timing varies by host/load. **No ESP speed or latency guarantee.**
-Remaining advanced stages: granular, independent pitch/formant, FFT and
+Remaining advanced stages: advanced granular/WSOLA, formant, FFT and
 spectral effects, analysis/modulation, additional variations and hardware.
+
+## Granular DSP and storage (0.8)
+
+Four new processors, 47 total:
+
+| ID | Parameters | Behavior |
+|---|---|---|
+| timeStretch | ratio, grainMs, pitchRatio | independent duration and grain playback rate |
+| pitchShift | semitones, grainMs, mix | constant duration pitch shift, wet/dry |
+| grainCloud | spreadMs, grainMs, pitchRatio | deterministic randomized grain positions |
+| grainFreeze | position, grainMs, durationSeconds | hold a source region for a chosen duration |
+
+A shared 50%-overlap two-grain engine uses complementary linear windows and
+linear interpolation. No per-sample trigonometry, allocation, or output
+accumulation buffer. Grain size is shortened for very short takes. A fixed
+seed makes cloud repeatable. This is intentionally creative/lo-fi OLA: no
+transient alignment, bandlimited pitch interpolation, independent formant or
+phase-vocoder processing. Edge clamping can repeat end regions.
+
+`plan_chain()` preflights exact intermediate peak, scratch and output sample
+counts, including bounded shared tail. The desktop renderer allocates from
+actual prepared/trimmed lengths, releases source/scratch when finished, and
+transfers the output buffer at identity rate. It does not allocate maximum
+scratch for every take. Firmware can use the same plan with a fixed memory
+limit; desktop allocation is not the final ESP memory strategy.
+
+Varispeed traverses backwards for expansion and forwards for contraction,
+eliminating its full-copy scratch while preserving linear interpolation.
+The 64-tap SRC keeps identical coefficients and phase mapping, but computes
+only visited phases (e.g. 48→24 kHz uses one and 24→48 kHz uses two). The
+cache tracks completed phases individually, including cancellation safety.
+This lowers cold setup costs, not the number of MACs per output sample.
 
 ## Sample manipulation (0.6)
 

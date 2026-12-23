@@ -39,7 +39,7 @@ only; parallel routing can follow.
 - Button profiles stored on device, no PC required afterwards.
 
 ## TODO: DSP budget per chain (user request)
-- Show estimated and measured chain processing time vs 1000 ms target.
+- Show estimated and measured chain processing time vs advisory 1000 ms target; never reject solely for latency. Show optional processing feedback settings (LED sequence or short process sound), interruptible when render finishes or a new button is pressed.
 - Show length/sample rate used by the benchmark; time depends on input duration.
 - Report per-effect timing, overall wall time, and peak/scratch memory.
 - Use only ESP measurements for device budget; PC timing separately labelled.

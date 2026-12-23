@@ -11,7 +11,7 @@ constexpr float max_samples_peak = 1.0f;
 
 enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong, HardClip, Bitcrusher, RateReduce, Wavefolder, Rectifier, Slew,
     Chebyshev, Bias, Bandpass, Notch, LowShelf, HighShelf, DCBlock, Tremolo,
-    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade };
+    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade, TimeStretch, PitchShift, GrainCloud, GrainFreeze };
 struct Effect { Kind kind; float a = 0.0f; float b = 0.0f; float c = 0.0f; bool bypass = false; };
 struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
@@ -39,13 +39,20 @@ struct TrimResult { std::size_t first = 0; std::size_t last = 0; float threshold
 struct ResamplerWorkspace {
     static constexpr unsigned phases = 64, taps = 64;
     float kernel[phases][taps];
-    float cachedCutoff = -1.f; // Invalid until all phases are constructed.
+    float cachedCutoff = -1.f;
+    uint64_t cachedPhases = 0; // Each bit marks one fully constructed phase.
 };
 bool supported_rate(unsigned rate) noexcept;
 const Descriptor* descriptors(std::size_t& count) noexcept;
 const char* name(Kind k) noexcept;
-// Additional node-local reusable scratch; Rate requires its full input separately.
+// Fixed node-local reusable scratch; granular nodes additionally copy their actual input.
 std::size_t workspace_samples(const Effect& effect, unsigned rate) noexcept;
+struct ChainPlan { std::size_t peakSamples=0, scratchSamples=0, outputSamples=0, tailSamples=0, requestedTailSamples=0; };
+// No audio memory access. Shared by the renderer and process(), usable on ESP.
+Status plan_chain(std::size_t inputSamples, std::size_t capacity, unsigned rate,
+                  const Effect* chain, std::size_t count, ChainPlan& result,
+                  const Hooks& hooks = {}, const TailConfig& tail = {},
+                  std::size_t scratchLimit = max_buffer_samples) noexcept;
 // Preflights all lengths/parameters before modifying data. On cancellation/error
 // during processing, output is invalid and must not be played. Caller retains dry PCM.
 Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count, const Hooks& hooks = {}, const TailConfig& tail = {}, TailResult* tailResult = nullptr) noexcept;

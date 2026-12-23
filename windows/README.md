@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.7
+# SLAVE BEAST — Chain Editor 0.8
 
 Offline Windows editor. No ESP required.
 
@@ -12,7 +12,7 @@ py -3 -m pip install -r windows\requirements.txt
 ```
 
 WAV import and rendering work without that dependency. Build or **rebuild** the
-native renderer (version 0.7 required) in a Visual Studio Developer Command Prompt:
+native renderer (version 0.8 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
@@ -22,6 +22,15 @@ windows\launch_editor.cmd
 Alternatively use CMake and build Release; the launcher looks for the renderer
 in the repo root, build/Release, build, windows, or PATH. If not found, select the
 compiled executable. An old renderer is rejected with a rebuild message.
+
+## Granular DSP (0.8)
+
+Open `docs/PRESET_GRANULAR.json` for six presets. The four new nodes
+share a lightweight two-grain overlap engine: Granular Stretch, Granular
+Pitch, Grain Cloud and Grain Freeze. All parameters are available from the
+native descriptor catalog. Creative, intentionally grainy sound rather than
+transparent pitch/formant correction. The 1 s target is advisory, never a
+chain validation limit.
 
 ## Expanded DSP (0.7)
 

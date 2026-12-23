@@ -8,7 +8,7 @@ A new press interrupts playback and starts a fresh capture. No computer, screen,
 internet or menus required for normal use. The Windows editor is for adult
 sound design and configuration. Audio is not persistently saved by the toy.
 
-Target release-to-first-audio latency: ≤1 s. Start sooner when possible.
+Soft release-to-first-audio goal: ~1 s. Longer processing is allowed; acknowledge release immediately, show progress/activity feedback (LED sequence or optional process sound), interrupt feedback when ready or on a new button. Do not reject a chain solely for latency.
 A long rendered sound does not need to be complete before playback starts if
 the chain is safely streamable and can keep its output queue filled. Exact
 board and breakouts must be confirmed before pin mapping. Battery supply:
@@ -67,7 +67,7 @@ Random may be repeatable with explicit seed; no runaway feedback.
 ## Effects: staged development
 P0 best return on effort; P1 next after core; P2 optimization/measurement
 required; P3 exploratory. Every entry below is a target, not a shipped feature.
-Core 0.7 has 43 initial effect types: fixed sample editing, distortion, filters, modulation, lightweight reverb, dynamics and utilities; shared tail, trim, optimized SRC, metadata and cancellation. See DSP_CORE.md for actual implemented IDs. Transient-based slicing and overlap crossfades, advanced granular, independent pitch/formant, FFT/spectral, analysis/modulation, additional variants and hardware are still planned. Inspect the user's REAPER waveshaper reference when provided, including its license before any code reuse.
+Core 0.8 has 47 effect types (including four shared granular nodes): fixed sample editing, distortion, filters, modulation, lightweight reverb, dynamics and utilities; shared tail, trim, optimized SRC, metadata and cancellation. See DSP_CORE.md for actual implemented IDs. Transient-based slicing and overlap crossfades, advanced granular/WSOLA, independent formant, FFT/spectral, analysis/modulation, additional variants and hardware are still planned. Inspect the user's REAPER waveshaper reference when provided, including its license before any code reuse.
 
 | Group | Planned nodes | Priority | Key acceptance checks |
 |---|---|---|---|

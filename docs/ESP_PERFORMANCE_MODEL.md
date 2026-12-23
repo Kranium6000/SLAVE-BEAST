@@ -24,20 +24,16 @@ output conversion, peak limiting and PCM conversion are charged after release.
 The 64-tap SRC does 64 MAC iterations per nonidentity output sample; in the
 middle scenario there are 6 hypothetical cycles per tap, plus 24 per output
 sample. A single kernel cache is rebuilt on down/up conversion, with 500k
-assumed cycles per rebuild in the middle scenario. Identity resampling is
-charged only scan and copy. A streamed implementation could shift work to
+assumed cycles per full 64-phase rebuild in the middle scenario, scaled by the actual number of phases in 0.8. Identity input resampling is charged scan and copy; identity output transfers ownership. A streamed implementation could shift work to
 capture/playback and drastically change release latency.
 
-Memory estimates sum separate desktop-style working, scratch, input and
-output floats, retained dry PCM, output PCM, and kernel; no allocator, stack,
-DMA, or OS usage. This is intentionally not an actual firmware PSRAM peak.
-At 8 s, 48 kHz, Swamp's rate scratch capacity makes this layout infeasible
-on an 8 MiB board. Do not copy the host allocation strategy into firmware.
+Memory estimates conservatively sum separate logical buffers (including some with disjoint lifetimes), retained dry PCM, output PCM, and kernel; no allocator, stack, DMA, or OS usage. Identity output reuses the working buffer. This is intentionally not an actual firmware PSRAM peak. 0.8 removes varispeed scratch and sizes working/scratch by actual chain lengths. Firmware still needs explicit allocation and heap measurements.
 
 ## Next steps
 
-- Preallocate reusable storage, size variable-length scratch by preflight,
-  keep only necessary buffers alive, and chunk PCM conversion.
+1 second is an advisory goal, not a hard limit. Feedback during longer rendering must be immediate and interruptible.
+
+- Preallocate reusable device storage using the shared chain preflight, and chunk PCM conversion.
 - Benchmark cheap halfband/integer-factor conversion and capture-time input
   conversion; compare quality to current SRC using swept sine and voice.
 - Consider playback at the processing rate where hardware permits, or

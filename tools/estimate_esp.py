@@ -27,6 +27,7 @@ GROUPS = [
     ("rate comb diffusion chorus vibrato flanger phaser waveshape limiter transient", (40, 80, 160)),
     ("compressor", (55, 110, 220)),
     ("reverb", (100, 200, 400)),
+    ("timeStretch pitchShift grainCloud grainFreeze", (80, 160, 320)),
 ]
 NODE_COST = {name: cost for names, cost in GROUPS for name in names.split()}
 PROFILES = ("fast", "middle", "slow")
@@ -45,6 +46,7 @@ def estimate(m, *, trim=True, clock=CLOCK):
     # A single kernel cache is overwritten by alternating down/up cutoffs.
     taps = 64 * (prep + out) if rate != 48000 else 0
     tables = int(rate != 48000 and prep > 0) + int(rate != 48000 and out > 0)
+    phases = ((rate // math.gcd(rate, 48000)) if prep else 0) + ((48000 // math.gcd(rate, 48000)) if out else 0) if rate != 48000 else 0
     result = {}
     for i, profile in enumerate(PROFILES):
         scan = (5, 10, 20)[i]
@@ -58,8 +60,8 @@ def estimate(m, *, trim=True, clock=CLOCK):
             "trim": prep * (24, 48, 96)[i] if trim else 0,
             "dspSetupAndTail": m["trimmedSamples"] * scan + m["tailSamples"] * copy
                 + m["tailFadeSamples"] * overhead,
-            "outputSrc": wet * scan + out * (64 * tap + overhead if rate != 48000 else copy),
-            "srcKernel": tables * kernel,
+            "outputSrc": (wet * scan + out * (64 * tap + overhead)) if rate != 48000 else 0,
+            "srcKernel": phases * kernel / 64,
             "pcmOut": out * (30, 60, 120)[i],
         }
         nodes = []
@@ -67,8 +69,6 @@ def estimate(m, *, trim=True, clock=CLOCK):
             name = node["id"]
             count = max(node["inputSamples"], node["outputSamples"])
             cycles = count * NODE_COST[name][i] + 2048 * (i+1)
-            if name == "rate":
-                cycles += node["inputSamples"] * copy
             cycles += node["scratchSamples"] * copy
             nodes.append({"id": name, "ms": cycles / clock * 1000})
             stages["node:" + str(node["index"]) + ":" + name] = cycles
@@ -83,12 +83,12 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "dryPcm": 2*n, "inputFloat": 4*n,
         "workingFloat": 4*m["audioCapacitySamples"],
         "scratchFloat": 4*m["scratchCapacitySamples"],
-        "outputFloat": 4*out, "outputPcm": 2*out,
-        "kernel": 64*64*4+4,
+        "outputFloat": 4*out if rate != 48000 else 0, "outputPcm": 2*out,
+        "kernel": 64*64*4+16,
     }
-    return {"model": "uncalibrated-scenarios-v1", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v2", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
-            "srcTaps": taps, "kernelBuilds": tables, "scenarios": result,
+            "srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
             "bufferBytes": memory, "bufferBytesTotal": sum(memory.values())}
 
 

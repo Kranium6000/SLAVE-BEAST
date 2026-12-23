@@ -76,7 +76,7 @@ Effect effect(const std::string& spec){
     return {d->kind,p[0],p[1],p[2],bypass};
 }
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.7\n"
+    std::cout<<"SLAVE BEAST desktop render 0.8\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
@@ -96,7 +96,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.7\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.8\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -174,7 +174,7 @@ std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.7\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.8\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples
@@ -209,18 +209,11 @@ int render(const Settings& c){
     if(!c.dry.empty()){start=clock_us(nullptr);m.inputEnvelope=envelope(source.mono.data(),source.mono.size());m.previewMs+=elapsed(start);}
     const auto cap=static_cast<std::size_t>(std::floor(c.maxOutput*c.rate));
     if(!cap)throw std::runtime_error("Output limit too short");
-    // Do not zero an entire second audio buffer for chains that do not need it.
-    // Varispeed may copy a full intermediate take; short delay nodes only need
-    // their bounded ring storage, shared by every serial node.
-    std::size_t scratchCap=0;
-    for(const auto& e:c.chain){
-        if(e.bypass)continue;
-        if(e.kind==Kind::Rate&&e.a!=1) scratchCap=std::max(scratchCap,cap);
-        else scratchCap=std::max(scratchCap,workspace_samples(e,c.rate));
-    }
-    m.audioCapacitySamples=cap;m.scratchCapacitySamples=scratchCap;
-    std::vector<float> audio(cap),scratch(scratchCap);
-    Buffer working{audio.data(),0,audio.size(),c.rate},work{scratch.data(),0,scratch.size(),c.rate};
+    const auto sourceAt48=source.rate>48000?count_at(source.mono.size(),source.rate,48000):source.mono.size();
+    const auto prepared=count_at(sourceAt48,source.rate>48000?48000:source.rate,c.rate);
+    if(prepared>cap)throw std::runtime_error("Input SRC: capacity exceeded");
+    std::vector<float> audio(std::max<std::size_t>(1,prepared));
+    Buffer working{audio.data(),0,audio.size(),c.rate};
     auto kernel=std::make_unique<ResamplerWorkspace>();start=clock_us(nullptr);
     if(!source.mono.empty()){
         // First stage for higher-rate imports avoids an excessive single conversion ratio.
@@ -233,10 +226,23 @@ int render(const Settings& c){
         Buffer from{source.mono.data(),source.mono.size(),source.mono.size(),source.rate};
         checked(resample(from,working,c.rate,*kernel),"Input SRC");
     }
+    std::vector<float>().swap(source.mono);
     m.inputSrcMs=elapsed(start);m.preparedSamples=working.count;start=clock_us(nullptr);
     TrimResult tr{};tr.last=working.count;
     if(c.trim)checked(trim(working,c.trimConfig,tr),"Trim");
     m.trimMs=elapsed(start);m.trimFirst=tr.first;m.trimLast=tr.last;m.trimThreshold=tr.threshold;m.trimmedSamples=working.count;
+    ChainPlan planned{};
+    checked(plan_chain(working.count,cap,c.rate,c.chain.data(),c.chain.size(),planned,{},c.tail),"DSP plan");
+    if(planned.peakSamples>audio.size()){
+        std::vector<float> larger(planned.peakSamples);
+        std::copy_n(audio.data(),working.count,larger.data());
+        audio.swap(larger);
+    }
+    working.data=audio.data();working.capacity=audio.size();
+    m.audioCapacitySamples=audio.size();
+    m.scratchCapacitySamples=planned.scratchSamples;
+    std::vector<float> scratch(planned.scratchSamples);
+    Buffer work{scratch.data(),0,scratch.size(),c.rate};
     std::vector<int16_t> dryPcm;
     if(!c.dry.empty()){
         start=clock_us(nullptr);
@@ -252,12 +258,22 @@ int render(const Settings& c){
     start=clock_us(nullptr);
     Hooks hooks{&m,nullptr,clock_us,on_node};
     checked(process(working,work,c.chain.data(),c.chain.size(),hooks,c.tail,&m.tail),"DSP");
+    std::vector<float>().swap(scratch);
     m.dspMs=elapsed(start);m.renderedSamples=working.count;start=clock_us(nullptr);
     const auto output_n=count_at(working.count,c.rate,c.outRate);
     if(output_n>static_cast<std::size_t>(std::floor(c.maxOutput*c.outRate)))throw std::runtime_error("Output duration exceeded");
-    std::vector<float> output(std::max<std::size_t>(1,output_n));
-    Buffer rendered{output.data(),0,output.size(),c.outRate};
-    checked(resample(working,rendered,c.outRate,*kernel),"Output SRC");m.outputSrcMs=elapsed(start);
+    std::vector<float> output;
+    if(c.rate==c.outRate){
+        // No SRC required, transfer ownership rather than copy a full take.
+        output=std::move(audio);
+    }else{
+        output.resize(std::max<std::size_t>(1,output_n));
+        Buffer dest{output.data(),0,output.size(),c.outRate};
+        checked(resample(working,dest,c.outRate,*kernel),"Output SRC");
+        std::vector<float>().swap(audio);
+    }
+    Buffer rendered{output.data(),output_n,output.size(),c.outRate};
+    m.outputSrcMs=elapsed(start);
     start=clock_us(nullptr);m.outputSamples=rendered.count;
     m.peakBeforeLimit=peak(rendered);peak_limit(rendered,c.ceiling);m.peakAfterLimit=peak(rendered);
     std::vector<int16_t> pcm(rendered.count);checked(float_to_pcm16(rendered,pcm.data(),pcm.size(),c.ceiling),"PCM");

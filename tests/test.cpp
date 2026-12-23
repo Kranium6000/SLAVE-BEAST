@@ -44,14 +44,15 @@ void core(){
     peak_limit(x,0.3f);
     for(std::size_t i=0;i<x.count;++i)assert(std::abs(a[i])<=0.30001f);
     Buffer overlapping{a+1,0,15};
-    assert(process(x,overlapping,&rate,1)==Status::Invalid);
+    const Effect grain{Kind::PitchShift,7,40,1};
+    assert(process(x,overlapping,&grain,1)==Status::CapacityExceeded);
     a[0]=std::numeric_limits<float>::quiet_NaN();
     assert(process(x,tmp,&rev,1)==Status::NonFinite);
     peak_limit(x,0.5f);assert(a[0]==0);
 }
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==43);
+    assert(n==47);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
@@ -232,7 +233,7 @@ void expanded_tests(unsigned rate){
             TailResult tail{};
             assert(workspace_samples(e,rate)<=f.scratch.capacity);
             assert(process(f.audio,f.scratch,&e,1,{},{},&tail)==Status::Ok);
-            assert(f.audio.count<=f.audio.capacity&&f.audio.count>=rate/5);
+            assert(f.audio.count<=f.audio.capacity&&f.audio.count>0);
             for(std::size_t i=0;i<f.audio.count;++i)assert(std::isfinite(f.samples[i]));
         }
     }
@@ -277,12 +278,67 @@ void expanded_tests(unsigned rate){
     const Effect gain{Kind::Gain,4};
     assert(process(overflow.audio,overflow.scratch,&gain,1)==Status::NonFinite);
 }
+void grain_tests(unsigned rate){
+    const std::size_t n=rate/4;
+    Buffer noScratch{nullptr,0,0,rate};
+    // Varispeed now works with zero scratch and matches an immutable reference.
+    for(float ratio:{.5f,.73f,.99999f,1.00001f,1.4f,2.f}){
+        Fixture f(rate,n,n*3);tone(f.audio,317);
+        const auto source=f.samples;
+        Effect e{Kind::Rate,ratio};
+        ChainPlan plan{};
+        assert(plan_chain(n,f.audio.capacity,rate,&e,1,plan)==Status::Ok&&plan.scratchSamples==0);
+        const auto expected=static_cast<std::size_t>(std::ceil(n/static_cast<double>(ratio)));
+        assert(process(f.audio,noScratch,&e,1)==Status::Ok&&f.audio.count==expected&&plan.outputSamples==expected);
+        for(std::size_t i=0;i<expected;++i){
+            const auto p=std::min(static_cast<float>(n-1),i*ratio);
+            const auto k=static_cast<std::size_t>(p);
+            const auto j=std::min(k+1,n-1);
+            const float ref=source[k]+(p-k)*(source[j]-source[k]);
+            assert(std::abs(f.samples[i]-ref)<1e-6f);
+        }
+    }
+    const Effect chain[]={{Kind::TimeStretch,2,50,1},{Kind::PitchShift,12,50,1},{Kind::GrainFreeze,.5f,60,.2f}};
+    Fixture f(rate,n,rate*2);tone(f.audio,440);
+    ChainPlan plan{};
+    assert(plan_chain(n,f.audio.capacity,rate,chain,3,plan)==Status::Ok);
+    assert(plan.scratchSamples==2*n&&plan.peakSamples==2*n&&plan.outputSamples==rate/5);
+    const auto orig=f.samples;
+    Buffer tooSmall{f.work.data(),0,plan.scratchSamples-1,rate};
+    assert(process(f.audio,tooSmall,chain,3)==Status::CapacityExceeded&&f.samples==orig);
+    Buffer exact{f.work.data(),0,plan.scratchSamples,rate};
+    assert(process(f.audio,exact,chain,3)==Status::Ok&&f.audio.count==plan.outputSamples);
+    assert(rms(f.audio)>0.01f);
+    // Complementary windows preserve constant amplitude even for very short takes.
+    for(std::size_t length:{1u,3u,41u}){
+        Fixture a(rate,length,rate);
+        std::fill_n(a.samples.data(),length,.25f);
+        const Effect freeze{Kind::GrainFreeze,.5f,200,.1f};
+        assert(process(a.audio,a.scratch,&freeze,1)==Status::Ok);
+        assert(a.audio.count==rate/10);
+        for(std::size_t i=0;i<a.audio.count;++i)assert(std::abs(a.samples[i]-.25f)<1e-6f);
+    }
+    Fixture cloud1(rate,n,n),cloud2(rate,n,n);tone(cloud1.audio,440);tone(cloud2.audio,440);
+    const Effect cloud{Kind::GrainCloud,200,30,.8f};
+    assert(process(cloud1.audio,cloud1.scratch,&cloud,1)==Status::Ok);
+    assert(process(cloud2.audio,cloud2.scratch,&cloud,1)==Status::Ok);
+    assert(cloud1.samples==cloud2.samples);
+    // Pitch changes without duration change: coherent sinusoid fixture.
+    Fixture pitch(rate,rate,rate);tone(pitch.audio,400);
+    const Effect octave{Kind::PitchShift,12,50,1};
+    assert(process(pitch.audio,pitch.scratch,&octave,1)==Status::Ok&&pitch.audio.count==rate);
+    unsigned crossings=0;
+    for(std::size_t i=rate/4+1;i<rate*3/4;++i)
+        if(pitch.samples[i-1]<0&&pitch.samples[i]>=0)++crossings;
+    assert(crossings>=390&&crossings<=410);
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
     Fixture target(24000,0,48000);
     assert(resample(source.audio,target.audio,24000,workspace)==Status::Ok);
     assert(target.audio.count==24000&&target.audio.rate==24000);
+    assert(workspace.cachedPhases==1);
     Fixture cold(24000,0,48000);ResamplerWorkspace fresh{};
     assert(resample(source.audio,cold.audio,24000,fresh)==Status::Ok);
     assert(std::equal(target.samples.begin(),target.samples.begin()+24000,cold.samples.begin()));
@@ -296,6 +352,17 @@ void conversion(){
     tone(source.audio,14000);
     assert(resample(source.audio,target.audio,8000,workspace)==Status::Ok);
     assert(target.audio.count==8000&&rms(target.audio,300,7700)<0.003f);
+    // Upsampling cutoffs match: reuse the previously computed phase, add
+    // missing phases, and compare the result against a fresh cache.
+    Fixture low(16000,16000,16000),up(48000,0,48000);tone(low.audio,1200);
+    assert(resample(low.audio,up.audio,48000,workspace)==Status::Ok);
+    assert(workspace.cachedPhases==((uint64_t{1}<<0)|(uint64_t{1}<<21)|(uint64_t{1}<<42)));
+    Fixture half(24000,24000,24000),up2(48000,0,48000);tone(half.audio,1200);
+    assert(resample(half.audio,up.audio,48000,workspace)==Status::Ok);
+    assert(workspace.cachedPhases& (uint64_t{1}<<32));
+    ResamplerWorkspace fresh2{};
+    assert(resample(half.audio,up2.audio,48000,fresh2)==Status::Ok);
+    assert(up.samples==up2.samples);
     Fixture tiny(48000,0,1);
     assert(resample(source.audio,tiny.audio,24000,workspace)==Status::CapacityExceeded&&tiny.audio.count==0);
     assert(resample(source.audio,source.audio,24000,workspace)==Status::Invalid);
@@ -335,7 +402,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);}
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }
