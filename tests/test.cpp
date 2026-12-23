@@ -51,7 +51,7 @@ void core(){
 }
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==12);
+    assert(n==17);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
@@ -152,6 +152,66 @@ void tail_tests(unsigned rate){
     assert(process(invalid.audio,invalid.scratch,stretch,2,{},{},&tail)==Status::CapacityExceeded);
     assert(invalid.audio.count==rate);
 }
+void sample_edit_tests(unsigned rate){
+    // Repeat and ping-pong exact order/decay, no extra scratch required.
+    const Effect repeat{Kind::Repeat,3,.5f,0},pong{Kind::PingPong,3,1,0};
+    Fixture r(rate,3,9),p(rate,3,9);
+    r.samples[0]=p.samples[0]=1;r.samples[1]=p.samples[1]=2;r.samples[2]=p.samples[2]=3;
+    Buffer noScratch{nullptr,0,0,rate};
+    assert(process(r.audio,noScratch,&repeat,1)==Status::Ok&&r.audio.count==9);
+    const float expected[]={1,2,3,.5f,1,1.5f,.25f,.5f,.75f};
+    assert(std::equal(r.samples.begin(),r.samples.end(),expected));
+    assert(process(p.audio,noScratch,&pong,1)==Status::Ok&&p.audio.count==9);
+    const float ping[]={1,2,3,3,2,1,1,2,3};
+    assert(std::equal(p.samples.begin(),p.samples.end(),ping));
+    const auto block=rate/100;
+    Fixture seam(rate,block,2*block);std::fill_n(seam.samples.begin(),block,.5f);
+    const Effect faded{Kind::Repeat,2,1,3};
+    assert(process(seam.audio,noScratch,&faded,1)==Status::Ok);
+    assert(seam.samples[block-1]==0&&seam.samples[block]==0&&seam.samples[block/2]==.5f);
+    Fixture st(rate,7*block+block/2,8*block);
+    for(std::size_t i=0;i<st.audio.count;++i)st.samples[i]=float(i/block+1);
+    const Effect stutter{Kind::Stutter,10,3,0};
+    assert(process(st.audio,noScratch,&stutter,1)==Status::Ok&&st.audio.count==7*block+block/2);
+    for(std::size_t i=0;i<st.audio.count;++i)assert(st.samples[i]==float((i/block/3)*3+1));
+    Fixture sl(rate,11,11);
+    for(std::size_t i=0;i<11;++i)sl.samples[i]=float(i);
+    const Effect slice{Kind::Slice,4,3,0};
+    assert(process(sl.audio,noScratch,&slice,1)==Status::Ok&&sl.audio.count==3);
+    assert(sl.samples[0]==5&&sl.samples[1]==6&&sl.samples[2]==7);
+    // Shuffle seeded, exactly a permutation of full slices; final partial stays.
+    Fixture sh(rate,8*block+block/2,9*block),sh2(rate,8*block+block/2,9*block),sh3(rate,8*block+block/2,9*block);
+    for(std::size_t i=0;i<sh.audio.count;++i)sh.samples[i]=sh2.samples[i]=sh3.samples[i]=float(i/block+1);
+    const Effect shuffle{Kind::Shuffle,10,123,0},other{Kind::Shuffle,10,456,0};
+    assert(process(sh.audio,noScratch,&shuffle,1)==Status::Ok);
+    assert(process(sh2.audio,noScratch,&shuffle,1)==Status::Ok&&sh.samples==sh2.samples);
+    assert(process(sh3.audio,noScratch,&other,1)==Status::Ok&&sh.samples!=sh3.samples);
+    std::set<int> seen;
+    for(std::size_t i=0;i<8;++i){
+        seen.insert(static_cast<int>(sh.samples[i*block]));
+        for(std::size_t k=0;k<block;++k)assert(sh.samples[i*block+k]==sh.samples[i*block]);
+    }
+    assert(seen.size()==8&&sh.samples[8*block]==9);
+    for(const auto e:{repeat,pong,shuffle,stutter,slice}){
+        Fixture empty(rate,0,8);
+        assert(process(empty.audio,noScratch,&e,1)==Status::Ok&&empty.audio.count==0);
+    }
+    Fixture shortSlice(rate,1,1);
+    const Effect first{Kind::Slice,4,1,0};
+    assert(process(shortSlice.audio,noScratch,&first,1)==Status::Ok&&shortSlice.audio.count==0);
+    Fixture tooLong(rate,3,8);tooLong.samples[0]=.5f;
+    const Effect chain[]={{Kind::Gain,3},repeat};
+    assert(process(tooLong.audio,noScratch,chain,2)==Status::CapacityExceeded);
+    assert(tooLong.audio.count==3&&tooLong.samples[0]==.5f);
+    const Effect fractional{Kind::Repeat,2.5f,1,0},badSlice{Kind::Slice,3,4,0};
+    assert(process(tooLong.audio,noScratch,&fractional,1)==Status::Invalid);
+    assert(process(tooLong.audio,noScratch,&badSlice,1)==Status::Invalid);
+    // Tail preflight respects repeat expansion downstream.
+    Fixture tail(rate,rate/2,2*rate);
+    const Effect combo[]={{Kind::Echo,100,.5f},{Kind::Repeat,2,1,0}};
+    TailResult tr{};
+    assert(process(tail.audio,noScratch,combo,2,{},{},&tr)==Status::Ok&&tr.paddedSamples==rate/2&&tail.audio.count==2*rate);
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
@@ -205,7 +265,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);}
-    std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);}
+    std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

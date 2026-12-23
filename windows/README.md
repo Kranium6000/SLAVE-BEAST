@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.5.1
+# SLAVE BEAST — Chain Editor 0.6
 
 Offline Windows editor. No ESP required.
 
@@ -12,7 +12,7 @@ py -3 -m pip install -r windows\requirements.txt
 ```
 
 WAV import and rendering work without that dependency. Build or **rebuild** the
-native renderer (version 0.5.1 required) in a Visual Studio Developer Command Prompt:
+native renderer (version 0.6 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
@@ -22,6 +22,14 @@ windows\launch_editor.cmd
 Alternatively use CMake and build Release; the launcher looks for the renderer
 in the repo root, build/Release, build, windows, or PATH. If not found, select the
 compiled executable. An old renderer is rejected with a rebuild message.
+
+## Sample editing (0.6)
+
+Open `docs/PRESET_SAMPLE_EDIT.json` for six additional presets, leaving the
+original bank untouched. Repeat and Ping-pong extend duration; Stutter and
+Shuffle preserve it; Slice selects one equal division from the take. Edge
+fades are adjustable. Integer controls snap to whole values. Shuffle's seed
+is saved with the preset; Reroll changes it explicitly and supports Undo.
 
 ## Workflow
 

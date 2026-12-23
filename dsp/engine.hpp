@@ -9,11 +9,11 @@ constexpr std::size_t max_buffer_samples = 60u * max_rate;
 constexpr std::size_t max_chain_nodes = 64;
 constexpr float max_samples_peak = 1.0f;
 
-enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize };
+enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong };
 struct Effect { Kind kind; float a = 0.0f; float b = 0.0f; float c = 0.0f; bool bypass = false; };
 struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
-struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; };
+struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; bool integer = false; };
 struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[3]; bool changesLength; bool wholeBuffer; };
 struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; };
 struct Hooks {

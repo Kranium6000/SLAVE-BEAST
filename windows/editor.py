@@ -3,6 +3,7 @@ import argparse
 import copy
 import json
 import os
+import random
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,10 +27,13 @@ DRY = "#86b6bb"
 FONT = "Segoe UI"
 NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "rate":"Varispeed", "crop":"Crop", "lowpass":"Low-pass", "highpass":"High-pass",
-         "allpass":"All-pass", "peakEq":"Peak EQ", "waveshape":"Waveshaper", "normalize":"Normalize"}
+         "allpass":"All-pass", "peakEq":"Peak EQ", "waveshape":"Waveshaper", "normalize":"Normalize",
+         "repeat":"Repeat", "stutter":"Stutter", "slice":"Slice", "shuffle":"Shuffle", "pingPong":"Ping-pong"}
 LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
-          "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain"}
+          "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
+          "fadeMs":"Edge fade", "sliceMs":"Slice length", "repeats":"Repeats",
+          "seed":"Seed", "divisions":"Divisions", "index":"Slice index"}
 
 
 def title(kind):
@@ -350,6 +354,7 @@ class Editor:
         previous = self.refreshing
         self.refreshing = True
         self.parameter_controls = {}
+        self.parameter_limits = {}
         for widget in self.inspector.winfo_children():
             widget.destroy()
         self.refreshing = previous
@@ -366,7 +371,7 @@ class Editor:
             ttk.Label(self.inspector,text="No adjustable parameters.",style="Dim.TLabel").pack(anchor="w")
         for p in module["parameters"]:
             key = p["id"]
-            lo,hi = model.bounds(p,self.button["processingSampleRate"])
+            lo,hi = model.bounds(p,self.button["processingSampleRate"],node)
             log = p["unit"] in ("Hz","ms") and lo>0 and hi/lo>20
             frame = ttk.Frame(self.inspector,style="Panel.TFrame")
             frame.pack(fill="x",pady=(0,11))
@@ -389,9 +394,14 @@ class Editor:
             limits = ttk.Frame(frame,style="Panel.TFrame")
             limits.pack(fill="x")
             ttk.Label(limits,text=fmt(lo),style="Dim.TLabel").pack(side="left")
-            ttk.Label(limits,text=fmt(hi),style="Dim.TLabel").pack(side="right")
+            max_label=ttk.Label(limits,text=fmt(hi),style="Dim.TLabel")
+            max_label.pack(side="right")
+            self.parameter_limits[key]=max_label
             ttk.Button(limits,text="Reset",padding=(4,0),
                        command=lambda k=key:self.reset_param(k)).pack(side="right",padx=10)
+            if key=="seed":
+                ttk.Button(limits,text="Reroll",padding=(4,0),
+                           command=self.reroll_seed).pack(side="right")
 
     def end_group(self):
         self.edit_group = None
@@ -408,7 +418,7 @@ class Editor:
         p,var,pos,lo,hi,log = self.parameter_controls[key]
         node = self.chain[self.node_id]
         try:
-            model.number(value,lo,hi,key)
+            value=model.parameter_value(p,value,lo,hi)
             if node["type"]=="crop" and ((key=="start" and value>=node["end"]) or
                                          (key=="end" and value<=node["start"])):
                 raise ValueError("Crop start must precede end")
@@ -420,6 +430,14 @@ class Editor:
         if value != node[key]:
             self.snapshot(group)
             node[key]=value
+            if node["type"]=="slice" and key=="divisions":
+                node["index"]=min(node["index"],value)
+                ip,iv,ipos,ilo,_,ilog=self.parameter_controls["index"]
+                _,ihi=model.bounds(ip,self.button["processingSampleRate"],node)
+                self.parameter_controls["index"]=(ip,iv,ipos,ilo,ihi,ilog)
+                self.parameter_limits["index"].configure(text=fmt(ihi))
+                iv.set(fmt(node["index"]))
+                ipos.set(model.slider_position(node["index"],ilo,ihi,ilog))
             self.invalidate()
         var.set(fmt(node[key]))
         pos.set(model.slider_position(node[key],lo,hi,log))
@@ -428,9 +446,10 @@ class Editor:
     def slide(self,key,position):
         if self.refreshing or key not in self.parameter_controls or self.node_id is None:
             return
-        _,_,_,lo,hi,log = self.parameter_controls[key]
+        p,_,_,lo,hi,log = self.parameter_controls[key]
         value = model.slider_value(position,lo,hi,log)
-        value = max(lo,min(hi,float(fmt(value))))
+        value = round(value) if p.get("integer") else float(fmt(value))
+        value = max(lo,min(hi,value))
         self.set_parameter(key,value,(self.button_id,self.node_id,key))
 
     def commit_entry(self,key,expected=None):
@@ -448,6 +467,15 @@ class Editor:
             var.set(fmt(self.chain[self.node_id][key]))
             return
         self.set_parameter(key,value)
+
+    def reroll_seed(self):
+        if "seed" not in self.parameter_controls:
+            return
+        _,_,_,lo,hi,_=self.parameter_controls["seed"]
+        old=int(self.chain[self.node_id]["seed"])
+        if hi>lo:
+            new=random.randrange(int(lo),int(hi))
+            self.set_parameter("seed", new+1 if new>=old else new)
 
     def reset_param(self,key):
         p,_,_,lo,hi,_ = self.parameter_controls[key]
@@ -783,7 +811,7 @@ class Editor:
         m=self.result["metrics"]
         n=m["drySamples"] if mode=="dry" else m["outputSamples"]
         if not n:
-            self.status_text("No audio remains after trimming")
+            self.status_text("No audio remains in this preview")
             return
         if os.name!="nt":
             self.status_text("Preview ready · Export WAV to listen on this platform")

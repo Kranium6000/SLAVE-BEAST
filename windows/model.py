@@ -25,13 +25,25 @@ def find_renderer():
 def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
-    if require_preview and not (data.get("preview") and data.get("effectTail")):
-        raise ValueError("Rebuild slave-beast-render: editor 0.5.1 requires the effect-tail renderer.")
+    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit")):
+        raise ValueError("Rebuild slave-beast-render: editor 0.6 requires the sample-edit renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 
-def bounds(parameter, rate):
-    return parameter["min"], min(parameter["max"], rate * .49) if parameter["nyquistBound"] else parameter["max"]
+def bounds(parameter, rate, node=None):
+    hi = min(parameter["max"], rate * .49) if parameter["nyquistBound"] else parameter["max"]
+    if node and node["type"]=="slice" and parameter["id"]=="index":
+        hi = min(hi, node["divisions"])
+    return parameter["min"], hi
+
+
+def parameter_value(parameter, value, low, high):
+    value=number(value,low,high,parameter["id"])
+    if parameter.get("integer"):
+        if value!=int(value):
+            raise ValueError(f"{parameter['id']}: expected a whole number")
+        return int(value)
+    return value
 
 
 def number(value, low, high, label):
@@ -79,9 +91,11 @@ def validate(bank, rates, modules):
             for p in params:
                 key = p["id"]
                 lo, hi = bounds(p, rate)
-                node[key] = number(node.get(key, min(p["default"], hi)), lo, hi, key)
+                node[key] = parameter_value(p,node.get(key, min(p["default"], hi)),lo,hi)
             if node["type"] == "crop" and node["start"] >= node["end"]:
                 raise ValueError("Crop start must precede end")
+            if node["type"]=="slice" and node["index"]>node["divisions"]:
+                raise ValueError("Slice index must not exceed divisions")
     return bank
 
 

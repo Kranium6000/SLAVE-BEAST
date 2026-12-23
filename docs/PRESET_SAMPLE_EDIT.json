@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id": 0, "name": "Original", "processingSampleRate": 24000, "chain": []},
+    {"id": 1, "name": "Broken Record", "processingSampleRate": 24000, "chain": [
+      {"type": "stutter", "sliceMs": 85, "repeats": 4, "fadeMs": 2},
+      {"type": "echo", "delayMs": 130, "feedback": 0.32}
+    ]},
+    {"id": 2, "name": "Babble", "processingSampleRate": 24000, "chain": [
+      {"type": "shuffle", "sliceMs": 135, "seed": 42, "fadeMs": 3},
+      {"type": "ring", "frequencyHz": 42, "mix": 0.55}
+    ]},
+    {"id": 3, "name": "Palindrome", "processingSampleRate": 24000, "chain": [
+      {"type": "pingPong", "passes": 2, "decay": 0.8, "fadeMs": 3}
+    ]},
+    {"id": 4, "name": "Fragment", "processingSampleRate": 16000, "chain": [
+      {"type": "slice", "divisions": 4, "index": 2, "fadeMs": 4},
+      {"type": "repeat", "passes": 3, "decay": 0.85, "fadeMs": 3},
+      {"type": "rate", "ratio": 0.8}
+    ]},
+    {"id": 5, "name": "Digital Spasm", "processingSampleRate": 24000, "chain": [
+      {"type": "shuffle", "sliceMs": 60, "seed": 319, "fadeMs": 2},
+      {"type": "stutter", "sliceMs": 30, "repeats": 3, "fadeMs": 1},
+      {"type": "waveshape", "drive": 5, "mix": 0.55},
+      {"type": "echo", "delayMs": 90, "feedback": 0.5}
+    ]}
+  ],
+  "maxRecordingSeconds": 8,
+  "latencyBudgetMs": 1000,
+  "captureSampleRate": 48000
+}

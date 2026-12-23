@@ -19,7 +19,12 @@ constexpr Descriptor registry[] = {
     {Kind::Allpass,"allpass","filter",1,2,{{"coefficient","ratio",-0.95f,0.95f,0.5f,false},{"mix","ratio",0,1,1,false},unused},false,false},
     {Kind::PeakEq,"peakEq","filter",1,3,{{"frequencyHz","Hz",20,20000,600,true},{"gainDb","dB",-24,24,0,false},{"q","",0.1f,12,0.707f,false}},false,false},
     {Kind::WaveShape,"waveshape","distortion",1,2,{{"drive","x",1,20,3,false},{"mix","ratio",0,1,1,false},unused},false,false},
-    {Kind::Normalize,"normalize","utility",1,1,{{"peak","linear",0.01f,1,0.5f,false},unused,unused},false,true}
+    {Kind::Normalize,"normalize","utility",1,1,{{"peak","linear",0.01f,1,0.5f,false},unused,unused},false,true},
+    {Kind::Repeat,"repeat","sample",1,3,{{"passes","",1,8,2,false,true},{"decay","ratio",0,1,1,false},{"fadeMs","ms",0,20,3,false}},true,true},
+    {Kind::Stutter,"stutter","sample",1,3,{{"sliceMs","ms",5,1000,90,false},{"repeats","",1,16,3,false,true},{"fadeMs","ms",0,20,3,false}},false,true},
+    {Kind::Slice,"slice","sample",1,3,{{"divisions","",1,32,4,false,true},{"index","",1,32,1,false,true},{"fadeMs","ms",0,20,3,false}},true,true},
+    {Kind::Shuffle,"shuffle","sample",1,3,{{"sliceMs","ms",5,1000,120,false},{"seed","",1,65535,1,false,true},{"fadeMs","ms",0,20,3,false}},false,true},
+    {Kind::PingPong,"pingPong","sample",1,3,{{"passes","",1,8,2,false,true},{"decay","ratio",0,1,1,false},{"fadeMs","ms",0,20,3,false}},true,true}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -46,6 +51,25 @@ Status check_finite(const Buffer& x,const Hooks& h) noexcept {
         if(!std::isfinite(x.data[i])) return Status::NonFinite;
     }
     return Status::Ok;
+}
+// Non-overlapping linear edge fades. At interior joints the samples on either
+// side independently approach zero; no duration loss, overlap or extra scratch.
+Status edge_fades(float* a,std::size_t len,std::size_t requested,bool in,bool out,const Hooks& h) noexcept {
+    const auto f=std::min(len/2,requested);
+    for(std::size_t i=0;i<f;++i){
+        if(checkpoint(h,i)) return Status::Cancelled;
+        const float g=f>1?static_cast<float>(i)/(f-1):0.f;
+        if(in)a[i]*=g;
+        if(out)a[len-1-i]*=g;
+    }
+    return Status::Ok;
+}
+std::size_t slice_boundary(std::size_t n,std::size_t index,std::size_t divisions) noexcept {
+    return static_cast<std::size_t>(static_cast<uint64_t>(n)*index/divisions);
+}
+uint32_t random_next(uint32_t& state) noexcept {
+    // Explicit deterministic unsigned arithmetic, identical on desktop/ESP.
+    state^=state<<13;state^=state>>17;state^=state<<5;return state;
 }
 Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
     auto* a=x.data; const auto rate=x.rate; const std::size_t n=x.count;
@@ -125,6 +149,90 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             a[i]=in*(1-e.b)+wet*e.b;
         } break;
     }
+    case Kind::Repeat:
+    case Kind::PingPong: {
+        const auto passes=static_cast<std::size_t>(e.a);
+        if(!n||passes==1)break;
+        float gain=1.f;
+        // Preserve the original until all passes have been copied.
+        for(std::size_t p=1;p<passes;++p){
+            gain*=e.b;
+            const bool backwards=e.kind==Kind::PingPong&&(p&1u);
+            for(std::size_t i=0;i<n;++i){
+                if(checkpoint(h,i))return Status::Cancelled;
+                a[p*n+i]=a[backwards?n-1-i:i]*gain;
+            }
+        }
+        x.count=n*passes;
+        const auto fade=samples_ms(e.c,rate);
+        for(std::size_t p=0;p<passes;++p){
+            if(cancelled(h))return Status::Cancelled;
+            const auto rc=edge_fades(a+p*n,n,fade,p!=0,p+1<passes,h);
+            if(rc!=Status::Ok)return rc;
+        }
+        break;
+    }
+    case Kind::Stutter: {
+        const auto slice=std::max<std::size_t>(1,samples_ms(e.a,rate));
+        const auto repeats=static_cast<std::size_t>(e.b);
+        if(repeats==1||n<=slice)break;
+        const auto group=slice*repeats;
+        for(std::size_t base=0;base<n;base+=group){
+            if(cancelled(h))return Status::Cancelled;
+            const auto end=std::min(n,base+group);
+            // The first slice in each group remains intact until all copies are made.
+            for(std::size_t i=base+slice;i<end;++i){
+                if(checkpoint(h,i))return Status::Cancelled;
+                a[i]=a[base+(i-base)%slice];
+            }
+        }
+        const auto fade=samples_ms(e.c,rate);
+        for(std::size_t start=0;start<n;start+=slice){
+            if(cancelled(h))return Status::Cancelled;
+            const auto len=std::min(slice,n-start);
+            const auto rc=edge_fades(a+start,len,fade,start!=0,start+len<n,h);
+            if(rc!=Status::Ok)return rc;
+        }
+        break;
+    }
+    case Kind::Slice: {
+        const auto divisions=static_cast<std::size_t>(e.a),idx=static_cast<std::size_t>(e.b);
+        if(divisions==1)break;
+        const auto begin=slice_boundary(n,idx-1,divisions),end=slice_boundary(n,idx,divisions);
+        x.count=end-begin;
+        for(std::size_t i=0;i<x.count;++i){
+            if(checkpoint(h,i))return Status::Cancelled;
+            a[i]=a[begin+i];
+        }
+        const auto rc=edge_fades(a,x.count,samples_ms(e.c,rate),true,true,h);
+        if(rc!=Status::Ok)return rc;
+        break;
+    }
+    case Kind::Shuffle: {
+        const auto slice=std::max<std::size_t>(1,samples_ms(e.a,rate));
+        const auto full=n/slice;
+        if(full<2)break;
+        uint32_t seed=static_cast<uint32_t>(e.b);
+        // Fisher-Yates over equal-sized full slices, with the short final slice
+        // left at the end. In-place swaps keep memory usage constant.
+        for(std::size_t i=full-1;i>0;--i){
+            if(cancelled(h))return Status::Cancelled;
+            const auto j=static_cast<std::size_t>(random_next(seed))%(i+1);
+            if(j==i)continue;
+            for(std::size_t k=0;k<slice;++k){
+                if(checkpoint(h,k))return Status::Cancelled;
+                std::swap(a[i*slice+k],a[j*slice+k]);
+            }
+        }
+        const auto fade=samples_ms(e.c,rate);
+        for(std::size_t start=0;start<n;start+=slice){
+            if(cancelled(h))return Status::Cancelled;
+            const auto len=std::min(slice,n-start);
+            const auto rc=edge_fades(a+start,len,fade,start!=0,start+len<n,h);
+            if(rc!=Status::Ok)return rc;
+        }
+        break;
+    }
     case Kind::Normalize: {
         float peak=0; for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; peak=std::max(peak,std::abs(a[i]));}
         // Limit boost to +12 dB to avoid aggressively amplifying near silence.
@@ -164,9 +272,10 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
         for(unsigned i=0;i<d->parameterCount;++i){
             const auto& p=d->parameters[i]; const auto v=values[i];
             const float maximum=p.nyquistBound?std::min(p.maximum,x.rate*0.49f):p.maximum;
-            if(!std::isfinite(v)||v<p.minimum||v>maximum) return Status::Invalid;
+            if(!std::isfinite(v)||v<p.minimum||v>maximum||(p.integer&&std::floor(v)!=v)) return Status::Invalid;
         }
         if(e.kind==Kind::Crop&&e.a>=e.b) return Status::Invalid;
+        if(e.kind==Kind::Slice&&e.b>e.a) return Status::Invalid;
         if(e.kind==Kind::Rate&&e.a!=1&&(!valid(s)||s.rate!=x.rate||overlap(s,x))) return Status::Invalid;
         if(tailNode==count&&e.kind==Kind::Echo&&e.b!=0) tailNode=j;
     }
@@ -181,6 +290,15 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
                 n+=extra;
             }
             if(e.kind==Kind::Crop) n=crop_last(n,e.b)-crop_first(n,e.a);
+            if(e.kind==Kind::Slice){
+                const auto div=static_cast<std::size_t>(e.a),idx=static_cast<std::size_t>(e.b);
+                n=slice_boundary(n,idx,div)-slice_boundary(n,idx-1,div);
+            }
+            if(e.kind==Kind::Repeat||e.kind==Kind::PingPong){
+                const auto passes=static_cast<std::size_t>(e.a);
+                if(n>x.capacity/passes)return Status::CapacityExceeded;
+                n*=passes;
+            }
             if(e.kind==Kind::Rate&&e.a!=1){
                 if(n>s.capacity) return Status::CapacityExceeded;
                 n=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));

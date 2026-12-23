@@ -76,7 +76,7 @@ Effect effect(const std::string& spec){
     return {d->kind,p[0],p[1],p[2],bypass};
 }
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.5.1\n"
+    std::cout<<"SLAVE BEAST desktop render 0.6\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
@@ -96,7 +96,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.5.1\",\"preview\":true,\"effectTail\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.6\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -104,7 +104,7 @@ void catalog(){
         for(unsigned i=0;i<d.parameterCount;++i){
             const auto& p=d.parameters[i];if(i)std::cout<<',';
             std::cout<<"{\"id\":\""<<p.id<<"\",\"unit\":\""<<p.unit<<"\",\"min\":"<<p.minimum<<",\"max\":"<<p.maximum
-                     <<",\"default\":"<<p.initial<<",\"nyquistBound\":"<<(p.nyquistBound?"true":"false")<<'}';
+                     <<",\"default\":"<<p.initial<<",\"nyquistBound\":"<<(p.nyquistBound?"true":"false")<<",\"integer\":"<<(p.integer?"true":"false")<<'}';
         }
         std::cout<<"]}";
     }
@@ -173,7 +173,7 @@ std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.5.1\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.6\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples

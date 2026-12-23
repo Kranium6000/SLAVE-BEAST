@@ -16,7 +16,7 @@ import capture
 renderer = str(Path(sys.argv[1]).resolve())
 rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-assert len(bank["buttons"]) == 6 and len(modules) == 12
+assert len(bank["buttons"]) == 6 and len(modules) == 17
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
 for log in (True, False):
@@ -49,6 +49,10 @@ rejects(lambda b: b["buttons"][0].update(chain=[{"type":"gain", "gain":float("na
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"ring", "frequencyHz":12000}]))
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"reverse"}]*65))
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"echo", "typo":1}]))
+rejects(lambda b: b["buttons"][0].update(chain=[{"type":"repeat","passes":1.5}]))
+rejects(lambda b: b["buttons"][0].update(chain=[{"type":"slice","divisions":2,"index":3}]))
+assert model.bounds(modules["slice"]["parameters"][1],24000,{"type":"slice","divisions":4})==(1,4)
+assert model.parameter_value(modules["repeat"]["parameters"][0],3.0,1,8)==3
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     captured=capture.CaptureBuffer(48000,.01)
@@ -85,4 +89,10 @@ with tempfile.TemporaryDirectory() as tmp:
         for n in m["nodes"]:
             assert {"index","elapsedMs"} <= n.keys()
     assert "!reverse" in model.render_command(renderer, bank, 0, source, out, metrics)
-print("Editor model and all six preset auditions passed")
+    experiments=model.read_bank(model.ROOT/"docs"/"PRESET_SAMPLE_EDIT.json",rates,modules)
+    for i in range(6):
+        wet,dry,m=folder/f"edit-{i}.wav",folder/f"edit-{i}-dry.wav",folder/f"edit-{i}.json"
+        subprocess.run(model.render_command(renderer,experiments,i,source,wet,m,dry=dry),check=True,capture_output=True)
+        data=json.loads(m.read_text())
+        assert data["outputSamples"]>0 and data["outputEnvelope"]
+print("Editor model and both six-preset banks passed")

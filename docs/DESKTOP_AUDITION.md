@@ -116,3 +116,20 @@ Set `--tail-ms N` (0 disables) and `--tail-fade-ms N` for direct CLI audition.
 Metrics report `tailRequestedSamples`, `tailSamples` and `tailFadeSamples` at
 processing rate. Catalog capability `effectTail: true` distinguishes the new
 renderer.
+
+## Sample editing (0.6)
+
+Examples (append to renderer options):
+
+```
+--fx repeat:passes=3,decay=0.8,fadeMs=3
+--fx stutter:sliceMs=90,repeats=3,fadeMs=3
+--fx slice:divisions=4,index=2,fadeMs=3
+--fx shuffle:sliceMs=120,seed=42,fadeMs=3
+--fx pingPong:passes=2,decay=0.8,fadeMs=3
+```
+
+Integer parameters advertise `integer: true` in the native metadata.
+`sampleEdit: true` indicates renderer compatibility with editor 0.6. Open
+`docs/PRESET_SAMPLE_EDIT.json` for experimental chains. Repeat/Ping-pong
+output length is bounded by the existing max-output setting.

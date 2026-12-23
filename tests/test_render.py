@@ -46,7 +46,7 @@ def read_output(path):
 
 def main():
     catalog = invoke("--list-json")
-    assert len(catalog["modules"]) == 12 and len(catalog["rates"]) == 6
+    assert len(catalog["modules"]) == 17 and len(catalog["rates"]) == 6
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         wav = d / "input.wav"
@@ -113,6 +113,37 @@ def main():
                        "--max-output",.2,"--fx","echo:delayMs=100,feedback=0.85")
         assert clipped["tailSamples"]==2400 and clipped["outputSamples"]==4800
         assert "invalid parameter" in invoke(tail_src,d/"bad-tail.wav","--tail-ms",-1,ok=False)
+        # Sample editing over known blocks and UI metadata.
+        mods={x["id"]:x for x in catalog["modules"]}
+        assert mods["repeat"]["changesLength"] and mods["repeat"]["parameters"][0]["integer"]
+        assert not mods["shuffle"]["changesLength"]
+        samples=d/"edits.wav"
+        riff(samples,24000,1,16,[struct.pack("<h",1000*(i//240+1)) for i in range(2400)])
+        r=invoke(samples,d/"repeat.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                 "--ceiling",1,"--fx","repeat:passes=2,decay=0.5,fadeMs=0")
+        assert r["outputSamples"]==4800
+        assert read_output(d/"repeat.wav")[1][2400]==500
+        p=invoke(samples,d/"pingpong.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                 "--fx","pingPong:passes=2,fadeMs=0")
+        assert p["outputSamples"]==4800
+        pcm=read_output(d/"pingpong.wav")[1]
+        assert pcm[2400]==pcm[2399] and pcm[4799]==pcm[0]
+        s=invoke(samples,d/"slice.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                 "--fx","slice:divisions=5,index=3,fadeMs=0")
+        assert s["outputSamples"]==480 and len(read_output(d/"slice.wav")[1])==480
+        u=invoke(samples,d/"stutter.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                 "--fx","stutter:sliceMs=10,repeats=3,fadeMs=0")
+        assert u["outputSamples"]==2400
+        y=read_output(d/"stutter.wav")[1]
+        assert y[0]==y[240]==y[480] and y[720]!=y[0]
+        for j in (1,2):
+            invoke(samples,d/f"shuffle-{j}.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                   "--fx","shuffle:sliceMs=10,seed=123,fadeMs=0")
+        assert (d/"shuffle-1.wav").read_bytes()==(d/"shuffle-2.wav").read_bytes()
+        assert "invalid parameter" in invoke(samples,d/"bad-edit.wav","--fx","repeat:passes=2.5",ok=False)
+        assert "invalid parameter" in invoke(samples,d/"bad-edit.wav","--fx","slice:divisions=3,index=4",ok=False)
+        assert "capacity exceeded" in invoke(samples,d/"bad-edit.wav","--no-trim","--max-output",.2,"--fx","repeat:passes=3",ok=False)
+        assert not (d/"bad-edit.wav").exists()
         # Realistic 96 kHz float32 and 24-bit extensible, plus common PCM variants.
         for bits, floating, ext, sr in [(8,False,False,8000),(16,False,False,16000),(24,False,True,44100),
                                          (32,False,False,48000),(32,True,True,96000),(32,True,False,192000)]:

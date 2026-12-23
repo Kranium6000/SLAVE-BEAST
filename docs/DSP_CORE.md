@@ -39,8 +39,13 @@ serialization and Windows implementation are still pending.
 | peakEq | frequencyHz, gainDb, q | peaking biquad |
 | waveshape | drive, mix | bounded rational soft waveshaper, no oversampling yet |
 | normalize | peak | peak normalization, max +12 dB boost |
+| repeat | passes, decay, fadeMs | full-take repeats, decay per pass |
+| stutter | sliceMs, repeats, fadeMs | copies first slice in each group over later slices, same length |
+| slice | divisions, index, fadeMs | selects one 1-based equal division |
+| shuffle | sliceMs, seed, fadeMs | deterministic full-slice permutation, short remainder kept |
+| pingPong | passes, decay, fadeMs | alternating forward/reverse passes |
 
-The 12 types are first implementations. Advanced pitch/formant, granular,
+The 17 types are first implementations. Advanced pitch/formant, granular,
 spectral/Paulstretch, reverb, feedback routing, random/automation and
 streaming nodes remain planned.
 
@@ -53,6 +58,26 @@ amplitude heuristic, not a speech detector or full noise reduction; constant
 background noise above threshold may be kept. Actual mic recordings will
 determine defaults. Result exposes first/last indices, threshold, silence flag.
 Defaults are provisional.
+
+## Sample manipulation (0.6)
+
+Repeat/Ping-pong copy the original in place into preflighted extra capacity.
+Passes include the original pass (1 = identity). Decay is a multiplicative
+gain per later pass. Stutter uses fixed time slices, repeating the first
+slice of each group over the remainder; Shuffle swaps equal-length full
+slices with seeded Fisher-Yates and keeps a partial final slice in place.
+Slice selects an equal division by index; extremely short sources may have
+empty divisions. No new scratch allocations are needed. Length-expanding
+chains are rejected before mutation when they exceed capacity. Existing tail
+preflight includes any subsequent repeat/ping-pong length increase.
+
+Edge fades are non-overlapping linear dips around interior joints, not
+overlapping crossfades. Slice fades both edges. Fades are limited to half
+each slice and can be disabled. Integer metadata for counts/seed/index is
+validated in C++ and the editor; Shuffle is deterministic for the same
+source, rate and seed. Reroll changes the seed manually, not on every trigger.
+Transient-based slicing, overlap-add crossfades, per-trigger randomization and
+tempo sync remain planned.
 
 ## Effect tail (0.5.1)
 A single 1000 ms window of zeros is appended immediately before the first
