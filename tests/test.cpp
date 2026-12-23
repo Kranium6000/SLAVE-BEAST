@@ -332,6 +332,91 @@ void grain_tests(unsigned rate){
         if(pitch.samples[i-1]<0&&pitch.samples[i]>=0)++crossings;
     assert(crossings>=390&&crossings<=410);
 }
+ModLane ramp(unsigned parameter,float from,float to){
+    ModLane m{};m.parameter=parameter;m.from=from;m.to=to;m.pointCount=2;
+    m.points[0]={0,0};m.points[1]={1,1};return m;
+}
+void modulation_tests(unsigned rate){
+    const std::size_t n=rate/4;
+    Buffer none{nullptr,0,0,rate};
+    // Every advertised parameter is processed at both endpoints, at all rates.
+    std::size_t dc=0;const auto* ds=descriptors(dc);unsigned targets=0;
+    for(std::size_t j=0;j<dc;++j){
+        const auto& d=ds[j];
+        for(unsigned k=0;k<d.parameterCount;++k){
+            if(!modulatable(d.kind,k))continue;
+            ++targets;
+            float vals[3]={};
+            for(unsigned p=0;p<d.parameterCount;++p){
+                const auto& q=d.parameters[p];vals[p]=q.nyquistBound?std::min(q.initial,rate*.49f):q.initial;
+            }
+            const auto& p=d.parameters[k];
+            const float hi=p.nyquistBound?std::min(p.maximum,rate*.49f):p.maximum;
+            auto mod=ramp(k,p.minimum,hi);
+            Effect e{d.kind,vals[0],vals[1],vals[2],false,&mod,1};
+            Fixture f(rate,n,rate*2);tone(f.audio,317,.2f);
+            ChainPlan plan{};
+            assert(plan_chain(n,f.audio.capacity,rate,&e,1,plan)==Status::Ok);
+            assert(plan.scratchSamples==0);
+            assert(process(f.audio,none,&e,1)==Status::Ok&&f.audio.count==plan.outputSamples);
+            for(std::size_t z=0;z<f.audio.count;++z)assert(std::isfinite(f.samples[z]));
+        }
+    }
+    assert(targets==42);
+    // Exact envelope endpoints and multi-point peak; works even if base is static identity.
+    auto gain=ramp(0,0,2);gain.pointCount=3;gain.points[1]={.5f,1};gain.points[2]={1,0};
+    Effect g{Kind::Gain,1,0,0,false,&gain,1};
+    Fixture f(rate,n,n);std::fill_n(f.samples.data(),n,.25f);
+    assert(process(f.audio,none,&g,1)==Status::Ok);
+    assert(f.samples[0]==0&&std::abs(f.samples.back())<1e-6f&&std::abs(f.samples[n/2]-.5f)<.01f);
+    // All eight source types produce deterministic, bounded output.
+    for(unsigned source=0;source<=static_cast<unsigned>(ModSource::Follower);++source){
+        ModLane m=ramp(0,0,2);m.source=static_cast<ModSource>(source);m.frequencyHz=8;
+        if(m.source!=ModSource::Envelope)m.pointCount=0;
+        Fixture a(rate,n,n),b(rate,n,n);
+        std::fill_n(a.samples.data(),n,.25f);b.samples=a.samples;b.audio.data=b.samples.data();
+        Effect e{Kind::Gain,1,0,0,false,&m,1};
+        assert(process(a.audio,none,&e,1)==Status::Ok&&process(b.audio,none,&e,1)==Status::Ok);
+        assert(a.samples==b.samples);
+        for(float v:a.samples)assert(v>=0&&v<=.500001f);
+        if(m.source==ModSource::Follower)assert(a.samples[n-1]>a.samples[0]+.05f);
+    }
+    // A frequency sweep must increase ring-carrier zero crossing rate, while a
+    // simultaneous wet ramp can activate a node whose static mix is zero.
+    ModLane lanes[]={ramp(0,60,1200),ramp(1,1,1)};
+    Effect ring{Kind::Ring,75,0,0,false,lanes,2};
+    Fixture a(rate,rate,rate);std::fill_n(a.samples.data(),rate,.25f);
+    assert(process(a.audio,none,&ring,1)==Status::Ok);
+    unsigned first=0,last=0;
+    for(std::size_t i=1;i<a.audio.count;++i)if(a.samples[i-1]<0&&a.samples[i]>=0){
+        if(i<rate/4)++first;
+        if(i>=3*rate/4)++last;
+    }
+    assert(first>20&&last>first*3);
+    // A modulated zero-feedback echo must still get its shared tail.
+    auto feedback=ramp(1,.4f,.4f);
+    Effect echo{Kind::Echo,10,0,0,false,&feedback,1};
+    Fixture impulse(rate,n,n+rate);impulse.samples[0]=1;
+    TailResult tail{};
+    assert(process(impulse.audio,none,&echo,1,{}, {},&tail)==Status::Ok&&tail.paddedSamples==rate);
+    assert(impulse.samples[rate/100]>.39f);
+    // Reject invalid lanes before touching audio, including unsupported
+    // length changes, duplicates, out-of-range values and unordered points.
+    Fixture bad(rate,n,n);tone(bad.audio,300);const auto original=bad.samples;
+    Effect badNode{Kind::Rate,1,0,0,false,&gain,1};
+    assert(process(bad.audio,none,&badNode,1)==Status::Invalid&&bad.samples==original);
+    ModLane duplicate[]={ramp(0,0,1),ramp(0,0,2)};
+    Effect two{Kind::Gain,1,0,0,false,duplicate,2};
+    assert(process(bad.audio,none,&two,1)==Status::Invalid&&bad.samples==original);
+    auto invalid=ramp(0,0,5);Effect wrong{Kind::Gain,1,0,0,false,&invalid,1};
+    assert(process(bad.audio,none,&wrong,1)==Status::Invalid&&bad.samples==original);
+    invalid.to=1;invalid.points[1].time=0;
+    assert(process(bad.audio,none,&wrong,1)==Status::Invalid&&bad.samples==original);
+    Fixture one(rate,1,1);one.samples[0]=.25f;auto fixed=ramp(0,1,2);
+    Effect single{Kind::Gain,1,0,0,false,&fixed,1};
+    assert(process(one.audio,none,&single,1)==Status::Ok&&one.samples[0]==.25f);
+    Fixture empty(rate,0,1);assert(process(empty.audio,none,&single,1)==Status::Ok&&empty.audio.count==0);
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
@@ -402,7 +487,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);}
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

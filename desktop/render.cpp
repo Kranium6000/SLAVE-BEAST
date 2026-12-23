@@ -31,6 +31,7 @@ struct Settings {
     TailConfig tail{};
     std::string input,output,metrics,dry;
     std::vector<Effect> chain;
+    std::vector<std::vector<ModLane>> lanes;
 };
 const char* status(Status s){
     switch(s){case Status::Ok:return "OK";case Status::Invalid:return "invalid parameter or buffer";case Status::CapacityExceeded:return "capacity exceeded";case Status::Cancelled:return "cancelled";case Status::NonFinite:return "non-finite sample";}return "unknown";
@@ -75,12 +76,52 @@ Effect effect(const std::string& spec){
     }
     return {d->kind,p[0],p[1],p[2],bypass};
 }
+std::vector<std::string> split(const std::string& str,char separator){
+    std::vector<std::string> fields;std::size_t start=0;
+    for(;;){const auto end=str.find(separator,start);fields.push_back(str.substr(start,end==std::string::npos?end:end-start));
+        if(end==std::string::npos)return fields;
+        start=end+1;
+    }
+}
+ModLane modulation(Kind kind,const std::string& spec){
+    // param,source,from,to,frequencyHz,seed,attackMs,releaseMs,sensitivity,curve,points
+    const auto f=split(spec,',');
+    if(f.size()!=11)throw std::runtime_error("Expected 11 modulation fields; see --help");
+    std::size_t n=0;const auto* ds=descriptors(n);
+    const Descriptor* d=nullptr;
+    for(std::size_t i=0;i<n;++i)if(ds[i].kind==kind){d=&ds[i];break;}
+    if(!d)throw std::runtime_error("Unknown modulation module");
+    ModLane m{};
+    while(m.parameter<d->parameterCount&&f[0]!=d->parameters[m.parameter].id)++m.parameter;
+    if(!modulatable(kind,m.parameter))throw std::runtime_error("Parameter does not support modulation: "+f[0]);
+    const std::string sources[]={"envelope","sine","triangle","saw","square","randomHold","randomSmooth","follower"};
+    unsigned j=0;for(;j<8&&f[1]!=sources[j];++j){}
+    if(j==8)throw std::runtime_error("Unknown modulation source");
+    m.source=static_cast<ModSource>(j);
+    m.from=decimal(f[2]);m.to=decimal(f[3]);m.frequencyHz=decimal(f[4]);
+    const auto seed=number(f[5]);if(seed<1||seed>65535||std::floor(seed)!=seed)throw std::runtime_error("Invalid modulation seed");
+    m.seed=static_cast<uint32_t>(seed);m.attackMs=decimal(f[6]);m.releaseMs=decimal(f[7]);m.sensitivity=decimal(f[8]);
+    const std::string curves[]={"linear","smooth","exponential"};
+    for(j=0;j<3&&f[9]!=curves[j];++j){}
+    if(j==3)throw std::runtime_error("Unknown envelope curve");
+    m.curve=static_cast<ModCurve>(j);
+    if(!f[10].empty()){
+        for(const auto& point:split(f[10],';')){
+            const auto v=split(point,'=');
+            if(v.size()!=2||m.pointCount==max_mod_points)throw std::runtime_error("Invalid modulation points");
+            m.points[m.pointCount++]={decimal(v[0]),decimal(v[1])};
+        }
+    }
+    return m;
+}
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.8\n"
+    std::cout<<"SLAVE BEAST desktop render 0.9\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
       <<"  --fx ID[:key=value,key=value]  repeat in order; !ID bypasses\n"
+      <<"  --mod PARAM,SOURCE,FROM,TO,Hz,seed,attackMs,releaseMs,sensitivity,curve,points  attach to last --fx; points t=v;t=v (0..1)\n"
+      <<"  --mod-file FILE    lines NODE_INDEX|modulation-spec (after all --fx)\n"
       <<"  --no-trim          skip automatic trim\n"
       <<"  --trim-threshold R minimum linear RMS (default 0.001)\n"
       <<"  --max-input S      import duration limit (default 8 s)\n"
@@ -96,7 +137,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.8\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.9\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"automation\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -104,7 +145,7 @@ void catalog(){
         for(unsigned i=0;i<d.parameterCount;++i){
             const auto& p=d.parameters[i];if(i)std::cout<<',';
             std::cout<<"{\"id\":\""<<p.id<<"\",\"unit\":\""<<p.unit<<"\",\"min\":"<<p.minimum<<",\"max\":"<<p.maximum
-                     <<",\"default\":"<<p.initial<<",\"nyquistBound\":"<<(p.nyquistBound?"true":"false")<<",\"integer\":"<<(p.integer?"true":"false")<<'}';
+                     <<",\"default\":"<<p.initial<<",\"nyquistBound\":"<<(p.nyquistBound?"true":"false")<<",\"integer\":"<<(p.integer?"true":"false")<<",\"modulatable\":"<<(modulatable(d.kind,i)?"true":"false")<<'}';
         }
         std::cout<<"]}";
     }
@@ -118,7 +159,34 @@ Settings parse(const std::vector<std::string>& argv){
         const auto value=[&](){if(i+1==argv.size())throw std::runtime_error("Missing value for "+opt);return argv[++i];};
         if(opt=="--rate")c.rate=sample_rate_arg(value());
         else if(opt=="--output-rate")c.outRate=sample_rate_arg(value());
-        else if(opt=="--fx"){if(c.chain.size()==max_chain_nodes)throw std::runtime_error("Too many modules");c.chain.push_back(effect(value()));}
+        else if(opt=="--fx"){if(c.chain.size()==max_chain_nodes)throw std::runtime_error("Too many modules");c.chain.push_back(effect(value()));c.lanes.emplace_back();}
+        else if(opt=="--mod"){
+            if(c.chain.empty())throw std::runtime_error("--mod needs a preceding --fx");
+            auto& lane=c.lanes.back();if(lane.size()>=3)throw std::runtime_error("Too many modulation lanes");
+            auto m=modulation(c.chain.back().kind,value());
+            for(const auto& old:lane)if(old.parameter==m.parameter)throw std::runtime_error("Duplicate modulation target");
+            lane.push_back(m);
+        }
+        else if(opt=="--mod-file"){
+            std::ifstream in(fs::u8path(value()));
+            if(!in)throw std::runtime_error("Cannot open modulation file");
+            std::string line;
+            while(std::getline(in,line)){
+                if(!line.empty()&&line.back()=='\r')line.pop_back();
+                if(line.size()>2048)throw std::runtime_error("Modulation file line too long");
+                const auto sep=line.find('|');
+                if(sep==std::string::npos)throw std::runtime_error("Invalid modulation file line");
+                const auto v=number(line.substr(0,sep));
+                if(v<0||v>=c.chain.size()||std::floor(v)!=v)throw std::runtime_error("Invalid modulation node index");
+                const auto idx=static_cast<std::size_t>(v);
+                auto& lanes=c.lanes[idx];
+                if(lanes.size()>=3)throw std::runtime_error("Too many modulation lanes");
+                auto m=modulation(c.chain[idx].kind,line.substr(sep+1));
+                for(const auto& old:lanes)if(old.parameter==m.parameter)throw std::runtime_error("Duplicate modulation target");
+                lanes.push_back(m);
+            }
+            if(in.bad())throw std::runtime_error("Cannot read modulation file");
+        }
         else if(opt=="--no-trim")c.trim=false;
         else if(opt=="--trim-threshold")c.trimConfig.minRms=decimal(value());
         else if(opt=="--max-input")c.maxInput=number(value());
@@ -133,6 +201,12 @@ Settings parse(const std::vector<std::string>& argv){
     }
     if(c.maxInput<=0||c.maxInput>60||c.maxOutput<=0||c.maxOutput>60||c.ceiling<0||c.ceiling>1||c.trimConfig.minRms<0||c.trimConfig.minRms>1)
         throw std::runtime_error("Invalid limit or threshold");
+    // Attach only after all vectors are built. Returning Settings by move
+    // transfers the allocations intact; settings remain alive through render.
+    for(std::size_t i=0;i<c.chain.size();++i){
+        c.chain[i].modulation=c.lanes[i].data();
+        c.chain[i].modulationCount=static_cast<unsigned>(c.lanes[i].size());
+    }
     return c;
 }
 bool same_path(const fs::path& a,const fs::path& b){
@@ -174,7 +248,7 @@ std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.8\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.9\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples
@@ -188,7 +262,7 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
         if(!first)out<<',';
         first=false;
         out<<"{\"index\":"<<n.index<<",\"id\":\""<<name(n.kind)<<"\",\"inputSamples\":"<<n.inputSamples
-           <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<'}';
+           <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<",\"modulationLanes\":"<<c.chain[n.index].modulationCount<<'}';
     }
     out<<"]";
     if(!c.dry.empty()){

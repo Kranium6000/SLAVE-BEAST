@@ -115,12 +115,34 @@ template<class F> Status transform(Buffer& x,const Hooks& h,F&& f) noexcept {
 float wet_mix(float dry,float wet,float mix) noexcept {
     return (1.f-mix)*dry+mix*wet;
 }
+float ring_sample(float v,float o,float mix,bool ring) noexcept {
+    return v*((1-mix)+mix*(ring?o:(o+1.f)*.5f));
+}
+float shape_sample(float in,float drive,float mix) noexcept {
+    const float v=in*drive,wet=std::isfinite(v)?v/(1+std::abs(v)):std::copysign(1.f,in);
+    return wet_mix(in,wet,mix);
+}
+float fold_sample(float v,float drive,float bias,float mix) noexcept {
+    const float in=std::clamp(v,-8.f,8.f)*drive+bias;
+    const float phase=(in+1)*.25f,frac=phase-std::floor(phase);
+    return wet_mix(v,1.f-4.f*std::abs(frac-.5f),mix);
+}
+float crush_sample(float v,int levels,float step,float drive,float mix) noexcept {
+    const float in=std::clamp(v*drive,-1.f,1.f);
+    const float q=levels?std::copysign(static_cast<int>(std::abs(in)*levels+.5f)*step,in):
+        (in==0?0.f:std::copysign(1.f,in));
+    return wet_mix(v,q,mix);
+}
+float rect_sample(float v,float full,float mix) noexcept {
+    return wet_mix(v,wet_mix(std::max(0.f,v),std::abs(v),full),mix);
+}
 float db_amp(float db) noexcept {return std::pow(10.f,db*.05f);}
 float smooth_coeff(float ms,unsigned rate) noexcept {return std::exp(-1000.f/(ms*rate));}
 struct Oscillator {
     float sn=0,cs=1,ds,dc;
     unsigned tick=0;
-    Oscillator(float hz,unsigned rate):ds(std::sin(2*pi*hz/rate)),dc(std::cos(2*pi*hz/rate)){}
+    Oscillator(float hz,unsigned rate){set(hz,rate);}
+    void set(float hz,unsigned rate) noexcept {ds=std::sin(2*pi*hz/rate);dc=std::cos(2*pi*hz/rate);}
     float next() noexcept {
         const float out=sn,next=sn*dc+cs*ds;
         cs=cs*dc-sn*ds;sn=next;
@@ -261,8 +283,188 @@ Status grain_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h) noexcept {
     x.count=out;
     return Status::Ok;
 }
+// A lane is evaluated at approximately 1 kHz. Continuous controls interpolate
+// between adjacent ticks; discontinuous waveforms explicitly hold values.
+float mod_hash(uint32_t seed,uint32_t index) noexcept {
+    uint32_t h=seed^(index*0x9e3779b9u);h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;
+    return static_cast<float>(h>>8)*(1.f/16777216.f);
+}
+float mod_curve(float t,ModCurve curve) noexcept {
+    switch(curve){case ModCurve::Smooth:return t*t*(3-2*t);
+    case ModCurve::Exponential:return t*t;default:return t;}
+}
+struct ModState {
+    const ModLane* lane=nullptr;
+    float current=0,target=0,step=0,env=0,attack=0,release=0;
+    unsigned segment=0;
+    float evaluate(std::size_t sample,std::size_t length,unsigned rate) noexcept {
+        const auto& m=*lane;float u=0;
+        if(m.source==ModSource::Follower)u=std::clamp(env*m.sensitivity,0.f,1.f);
+        else if(m.source==ModSource::Envelope){
+            const float p=length>1?static_cast<float>(sample)/(length-1):0;
+            while(segment+1<m.pointCount-1&&p>m.points[segment+1].time)++segment;
+            const auto a=m.points[segment],b=m.points[segment+1];
+            const float t=std::clamp((p-a.time)/(b.time-a.time),0.f,1.f);
+            u=wet_mix(a.value,b.value,mod_curve(t,m.curve));
+        }else{
+            const float cycle=static_cast<float>(sample)*m.frequencyHz/rate;
+            const auto index=static_cast<uint32_t>(cycle);
+            const float t=cycle-index;
+            switch(m.source){
+            case ModSource::Sine:u=.5f-.5f*std::cos(2*pi*t);break;
+            case ModSource::Triangle:u=1.f-std::abs(2*t-1.f);break;
+            case ModSource::Saw:u=t;break;
+            case ModSource::Square:u=t<.5f?0.f:1.f;break;
+            case ModSource::RandomHold:u=mod_hash(m.seed,index);break;
+            case ModSource::RandomSmooth:u=wet_mix(mod_hash(m.seed,index),mod_hash(m.seed,index+1),mod_curve(t,ModCurve::Smooth));break;
+            default:break;
+            }
+        }
+        return wet_mix(m.from,m.to,std::clamp(u,0.f,1.f));
+    }
+    bool stepped() const noexcept {
+        return lane->source==ModSource::Square||lane->source==ModSource::RandomHold||lane->source==ModSource::Saw;
+    }
+};
+struct ModRuntime {
+    Effect values; ModState states[3]{};
+    unsigned rate; std::size_t length,next=0;
+    bool tick=false;
+    ModRuntime(Effect e,unsigned r,std::size_t n) noexcept:values(e),rate(r),length(n){
+        for(unsigned j=0;j<e.modulationCount;++j){
+            auto& s=states[j];s.lane=&e.modulation[j];
+            if(s.lane->source==ModSource::Follower){
+                s.attack=smooth_coeff(s.lane->attackMs,r);s.release=smooth_coeff(s.lane->releaseMs,r);
+            }
+        }
+    }
+    Effect& at(std::size_t i,float input) noexcept {
+        tick=i==next;
+        if(tick)next=std::min(length-1,i+std::max(1u,rate/1000u));
+        for(unsigned j=0;j<values.modulationCount;++j){
+            auto& s=states[j];const auto& m=*s.lane;
+            // Each detector sees the node's pre-effect input, not its wet output.
+            if(m.source==ModSource::Follower){
+                const float v=std::min(1.f,std::abs(input));
+                s.env=v+(v>s.env?s.attack:s.release)*(s.env-v);
+            }
+            if(tick){
+                if(i==0)s.current=s.evaluate(i,length,rate);
+                else s.current=s.target;
+                if(s.stepped()){
+                    s.current=s.evaluate(i,length,rate);s.target=s.current;s.step=0;
+                }else if(m.source==ModSource::Follower){
+                    s.target=s.evaluate(i,length,rate);
+                    s.step=next>i?(s.target-s.current)/static_cast<float>(next-i):0.f;
+                }else{
+                    // Exact tick value, including last sample, independent of accumulated rounding.
+                    s.current=s.evaluate(i,length,rate);
+                    s.target=s.evaluate(next,length,rate);
+                    s.step=next>i?(s.target-s.current)/static_cast<float>(next-i):0.f;
+                }
+            }
+            // Clamp interpolation roundoff to the declared endpoints.
+            const float v=std::clamp(s.current,std::min(m.from,m.to),std::max(m.from,m.to));
+            if(m.parameter==0)values.a=v;else if(m.parameter==1)values.b=v;else values.c=v;
+            s.current+=s.step;
+        }
+        return values;
+    }
+};
+template<class F> Status mod_transform(Buffer& x,Effect e,const Hooks& h,F&& run) noexcept {
+    ModRuntime mod(e,x.rate,x.count);
+    return transform(x,h,[&](float v,std::size_t i){return run(v,i,mod.at(i,v),mod.tick);});
+}
+bool active_parameter(Effect e,unsigned p,float base) noexcept {
+    for(unsigned j=0;j<e.modulationCount;++j)if(e.modulation[j].parameter==p)
+        return e.modulation[j].from!=0||e.modulation[j].to!=0;
+    return base!=0;
+}
+Status apply_modulated(Buffer& x,Effect e,const Hooks& h) noexcept {
+    const auto rate=x.rate;
+    switch(e.kind){
+    case Kind::Gain:return mod_transform(x,e,h,[](float v,std::size_t,const Effect& p,bool){return v*p.a;});
+    case Kind::Bias:return mod_transform(x,e,h,[](float v,std::size_t,const Effect& p,bool){return v+p.a;});
+    case Kind::Ring:case Kind::Tremolo: {
+        Oscillator osc(e.a,rate);float hz=e.a;const bool ring=e.kind==Kind::Ring;
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool tick){
+            if(tick&&p.a!=hz){hz=p.a;osc.set(hz,rate);}
+            return ring_sample(v,osc.next(),p.b,ring);
+        });
+    }
+    case Kind::Echo:
+        return mod_transform(x,e,h,[&](float v,std::size_t i,const Effect& p,bool){
+            const auto delay=std::max<std::size_t>(1,samples_ms(p.a,rate));
+            return i>=delay?v+p.b*x.data[i-delay]:v;
+        });
+    case Kind::Lowpass:case Kind::Highpass:case Kind::DCBlock: {
+        float pole=0,z=0;const bool low=e.kind==Kind::Lowpass;
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool tick){
+            if(tick)pole=std::exp(-2*pi*p.a/rate);
+            z+=(1-pole)*(v-z);return low?z:v-z;
+        });
+    }
+    case Kind::Allpass:{
+        float in=0,out=0;
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool){
+            const float y=p.a*v+in-p.a*out;in=v;out=y;return wet_mix(v,y,p.b);
+        });
+    }
+    case Kind::PeakEq:case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf: {
+        Biquad filter{};
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool tick){
+            if(tick){auto f=make_biquad(p,rate);f.z1=filter.z1;f.z2=filter.z2;filter=f;}
+            return filter.run(v);
+        });
+    }
+    case Kind::WaveShape:
+        return mod_transform(x,e,h,[](float v,std::size_t,const Effect& p,bool){
+            return shape_sample(v,p.a,p.b);
+        });
+    case Kind::HardClip:
+        return mod_transform(x,e,h,[](float v,std::size_t,const Effect& p,bool){return wet_mix(v,std::clamp(v*p.a,-1.f,1.f),p.b);});
+    case Kind::Bitcrusher: {
+        const int levels=(1<<(static_cast<int>(e.a)-1))-1;const float step=levels?1.f/levels:0;
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool){
+            return crush_sample(v,levels,step,p.b,p.c);
+        });
+    }
+    case Kind::RateReduce: {
+        float phase=0,held=0;
+        return mod_transform(x,e,h,[&](float v,std::size_t i,const Effect& p,bool){
+            if(i==0)held=v;else{phase+=std::min(p.a/rate,1.f);if(phase>=1){phase-=1;held=v;}}
+            return wet_mix(v,held,p.b);
+        });
+    }
+    case Kind::Wavefolder:
+        return mod_transform(x,e,h,[](float v,std::size_t,const Effect& p,bool){
+            return fold_sample(v,p.a,p.b,p.c);
+        });
+    case Kind::Rectifier:
+        return mod_transform(x,e,h,[](float v,std::size_t,const Effect& p,bool){
+            return rect_sample(v,p.a,p.b);
+        });
+    case Kind::Slew: {
+        float z=0,maxstep=0;
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool tick){
+            if(tick)maxstep=1000.f/(p.a*rate);
+            z+=std::clamp(v-z,-maxstep,maxstep);return wet_mix(v,z,p.b);
+        });
+    }
+    case Kind::Phaser: {
+        Oscillator osc(e.a,rate);float hz=e.a,z[4]={};
+        return mod_transform(x,e,h,[&](float v,std::size_t,const Effect& p,bool tick){
+            if(tick&&p.a!=hz){hz=p.a;osc.set(hz,rate);}
+            const float g=.2f+.7f*p.b*osc.next();float y=v;
+            for(auto& state:z){const float out=-g*y+state;state=y+g*out;y=out;}
+            return wet_mix(v,y,p.c);
+        });
+    }
+    default:return Status::Invalid;
+    }
+}
 bool has_tail(Effect e) noexcept {
-    return (e.kind==Kind::Echo&&e.b!=0)||(e.kind==Kind::Comb&&e.c!=0)||
+    return (e.kind==Kind::Echo&&active_parameter(e,1,e.b))||(e.kind==Kind::Comb&&e.c!=0)||
            (e.kind==Kind::Diffusion&&e.c!=0)||(e.kind==Kind::Reverb&&e.c!=0);
 }
 bool already_finite(Kind k) noexcept {
@@ -284,6 +486,7 @@ bool already_finite(Kind k) noexcept {
     return false;
 }
 Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
+    if(e.modulationCount)return apply_modulated(x,e,h);
     auto* a=x.data; const auto rate=x.rate; const std::size_t n=x.count;
     switch(e.kind) {
     case Kind::Gain:
@@ -297,7 +500,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
         Oscillator osc(e.a,rate);
         const bool ring=e.kind==Kind::Ring;
         return transform(x,h,[&](float v,std::size_t){
-            const auto o=osc.next();return v*((1-e.b)+e.b*(ring?o:(o+1.f)*.5f));
+            return ring_sample(v,osc.next(),e.b,ring);
         });
     }
     case Kind::Echo: {
@@ -349,8 +552,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
     case Kind::WaveShape: {
         if(e.b==0)break;
         return transform(x,h,[&](float in,std::size_t){
-            const float v=in*e.a,wet=std::isfinite(v)?v/(1+std::abs(v)):std::copysign(1.f,in);
-            return wet_mix(in,wet,e.b);
+            return shape_sample(in,e.a,e.b);
         });
     }
     case Kind::Repeat:
@@ -450,10 +652,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
         const int bits=static_cast<int>(e.a),levels=(1<<(bits-1))-1;
         const float step=levels?1.f/levels:0;
         return transform(x,h,[&](float v,std::size_t){
-            const float in=std::clamp(v*e.b,-1.f,1.f);
-            const float q=levels?std::copysign(static_cast<int>(std::abs(in)*levels+.5f)*step,in):
-                (in==0?0.f:std::copysign(1.f,in));
-            return wet_mix(v,q,e.c);
+            return crush_sample(v,levels,step,e.b,e.c);
         });
     }
     case Kind::RateReduce: {
@@ -467,15 +666,11 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
     case Kind::Wavefolder:
         if(e.c==0)break;
         return transform(x,h,[&](float v,std::size_t){
-            // A bounded triangular fold; no fmod or unbounded loop.
-            const float in=std::clamp(v,-8.f,8.f)*e.a+e.b;
-            const float phase=(in+1)*.25f;
-            const float frac=phase-std::floor(phase);
-            return wet_mix(v,1.f-4.f*std::abs(frac-.5f),e.c);
+            return fold_sample(v,e.a,e.b,e.c);
         });
     case Kind::Rectifier:
         if(e.b==0)break;
-        return transform(x,h,[&](float v,std::size_t){return wet_mix(v,wet_mix(std::max(0.f,v),std::abs(v),e.a),e.b);});
+        return transform(x,h,[&](float v,std::size_t){return rect_sample(v,e.a,e.b);});
     case Kind::Slew: {
         if(e.b==0)break;
         float z=0;const float maxstep=1000.f/(e.a*rate);
@@ -607,6 +802,18 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
 bool supported_rate(unsigned r) noexcept {return r==48000 || r==32000 || r==24000 || r==16000 || r==12000 || r==8000;}
 const Descriptor* descriptors(std::size_t& count) noexcept {count=sizeof(registry)/sizeof(registry[0]); return registry;}
 const char* name(Kind k) noexcept {const auto* d=descriptor(k);return d?d->id:"unknown";}
+bool modulatable(Kind k,unsigned p) noexcept {
+    const auto* d=descriptor(k);
+    if(!d||p>=d->parameterCount||d->parameters[p].integer)return false;
+    switch(k){
+    case Kind::Gain:case Kind::Bias:case Kind::Ring:case Kind::Tremolo:case Kind::Echo:
+    case Kind::Lowpass:case Kind::Highpass:case Kind::DCBlock:case Kind::Allpass:
+    case Kind::PeakEq:case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf:
+    case Kind::WaveShape:case Kind::HardClip:case Kind::Bitcrusher:case Kind::RateReduce:
+    case Kind::Wavefolder:case Kind::Rectifier:case Kind::Slew:case Kind::Phaser:return true;
+    default:return false;
+    }
+}
 std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
     if(e.bypass||!supported_rate(rate))return 0;
     const auto* d=descriptor(e.kind);if(!d)return 0;
@@ -644,6 +851,28 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
             const auto& p=d->parameters[i]; const auto v=values[i];
             const float maximum=p.nyquistBound?std::min(p.maximum,rate*0.49f):p.maximum;
             if(!std::isfinite(v)||v<p.minimum||v>maximum||(p.integer&&std::floor(v)!=v)) return Status::Invalid;
+        }
+        if(e.modulationCount>3||(e.modulationCount&&!e.modulation))return Status::Invalid;
+        unsigned seen=0;
+        for(unsigned j=0;j<e.modulationCount;++j){
+            const auto& m=e.modulation[j];
+            if(!modulatable(e.kind,m.parameter)||(seen&(1u<<m.parameter)))return Status::Invalid;
+            seen|=1u<<m.parameter;
+            const auto& p=d->parameters[m.parameter];
+            const float hi=p.nyquistBound?std::min(p.maximum,rate*.49f):p.maximum;
+            const auto in_range=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};
+            if(!in_range(m.from,p.minimum,hi)||!in_range(m.to,p.minimum,hi)||
+               !in_range(m.frequencyHz,.01f,40.f)||!m.seed||m.seed>65535||
+               !in_range(m.attackMs,.1f,1000.f)||!in_range(m.releaseMs,.1f,2000.f)||
+               !in_range(m.sensitivity,.1f,32.f)||static_cast<unsigned>(m.source)>static_cast<unsigned>(ModSource::Follower)||
+               static_cast<unsigned>(m.curve)>static_cast<unsigned>(ModCurve::Exponential))return Status::Invalid;
+            if(m.source==ModSource::Envelope){
+                if(m.pointCount<2||m.pointCount>max_mod_points||m.points[0].time!=0||m.points[m.pointCount-1].time!=1)return Status::Invalid;
+                for(unsigned k=0;k<m.pointCount;++k){
+                    if(!in_range(m.points[k].time,0,1)||!in_range(m.points[k].value,0,1)||
+                       (k&&m.points[k].time<=m.points[k-1].time))return Status::Invalid;
+                }
+            }else if(m.pointCount)return Status::Invalid;
         }
         if(e.kind==Kind::Crop&&e.a>=e.b) return Status::Invalid;
         if(e.kind==Kind::Slice&&e.b>e.a) return Status::Invalid;

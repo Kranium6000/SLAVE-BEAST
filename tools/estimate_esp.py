@@ -70,6 +70,10 @@ def estimate(m, *, trim=True, clock=CLOCK):
             count = max(node["inputSamples"], node["outputSamples"])
             cycles = count * NODE_COST[name][i] + 2048 * (i+1)
             cycles += node["scratchSamples"] * copy
+            lanes=node.get("modulationLanes",0)
+            if lanes:
+                cycles += count*lanes*(18,36,72)[i]
+                cycles += math.ceil(count/max(1,rate//1000))*lanes*(250,500,1000)[i]
             nodes.append({"id": name, "ms": cycles / clock * 1000})
             stages["node:" + str(node["index"]) + ":" + name] = cycles
         result[profile] = {
@@ -85,8 +89,9 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "scratchFloat": 4*m["scratchCapacitySamples"],
         "outputFloat": 4*out if rate != 48000 else 0, "outputPcm": 2*out,
         "kernel": 64*64*4+16,
+        "automationLanes": sum(node.get("modulationLanes",0) for node in m["nodes"])*172,
     }
-    return {"model": "uncalibrated-scenarios-v2", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v3", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
             "srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
             "bufferBytes": memory, "bufferBytesTotal": sum(memory.values())}

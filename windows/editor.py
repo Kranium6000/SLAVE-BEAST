@@ -14,6 +14,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import capture
 import model
+import modulation
 
 BG = "#111318"
 PANEL = "#191c23"
@@ -329,7 +330,7 @@ class Editor:
         self.tree.delete(*self.tree.get_children())
         for i,node in enumerate(self.chain):
             self.tree.insert("","end",iid=str(i),values=("○" if node.get("bypass") else "●",
-                f"{i+1:02d}   {title(node['type'])}","—"),tags=("bypassed",) if node.get("bypass") else ())
+                f"{i+1:02d}   {title(node['type'])}"+("  ~" if node.get("modulation") else ""),"—"),tags=("bypassed",) if node.get("bypass") else ())
         if self.node_id is not None and 0 <= self.node_id < len(self.chain):
             self.tree.selection_set(str(self.node_id))
             self.tree.see(str(self.node_id))
@@ -414,11 +415,35 @@ class Editor:
             max_label=ttk.Label(limits,text=fmt(hi),style="Dim.TLabel")
             max_label.pack(side="right")
             self.parameter_limits[key]=max_label
-            ttk.Button(limits,text="Reset",padding=(4,0),
-                       command=lambda k=key:self.reset_param(k)).pack(side="right",padx=10)
+            reset=ttk.Button(limits,text="Reset",padding=(4,0),
+                       command=lambda k=key:self.reset_param(k))
+            reset.pack(side="right",padx=10)
+            if p.get("modulatable"):
+                enabled=key in node.get("modulation",{})
+                ttk.Button(limits,text="Mod ✓" if enabled else "Mod…",padding=(5,0),
+                           command=lambda k=key:self.edit_mod(k)).pack(side="right")
+                if enabled:
+                    entry.configure(state="disabled");slider.configure(state="disabled");reset.configure(state="disabled")
+                    source=node["modulation"][key]["source"]
+                    ttk.Label(frame,text=f"Automated · {source}",style="Dim.TLabel").pack(anchor="w")
             if key=="seed":
                 ttk.Button(limits,text="Reroll",padding=(4,0),
                            command=self.reroll_seed).pack(side="right")
+
+    def edit_mod(self,key):
+        if self.node_id is None or key not in self.parameter_controls:return
+        p,_,_,lo,hi,_=self.parameter_controls[key]
+        node=self.chain[self.node_id]
+        old=node.get("modulation",{}).get(key)
+        accepted,lane=modulation.edit_lane(self.root,LABELS.get(key,key),old,node[key],lo,hi,p["unit"])
+        if not accepted or old==lane:return
+        self.snapshot()
+        lanes=node.setdefault("modulation",{})
+        if lane is None:lanes.pop(key,None)
+        else:lanes[key]=lane
+        if not lanes:node.pop("modulation",None)
+        self.invalidate()
+        self.refresh()
 
     def end_group(self):
         self.edit_group = None
@@ -540,6 +565,7 @@ class Editor:
                 old=node[p["id"]]
                 node[p["id"]]=max(lo,min(hi,old))
                 clipped+=old!=node[p["id"]]
+                clipped+=model.clip_modulation(node,p["id"],lo,hi)
         if candidate!=self.bank:
             self.snapshot()
             self.bank=model.validate(candidate,self.rates,self.modules)

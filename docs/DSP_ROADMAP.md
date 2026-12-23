@@ -67,7 +67,7 @@ Random may be repeatable with explicit seed; no runaway feedback.
 ## Effects: staged development
 P0 best return on effort; P1 next after core; P2 optimization/measurement
 required; P3 exploratory. Every entry below is a target, not a shipped feature.
-Core 0.8 has 47 effect types (including four shared granular nodes): fixed sample editing, distortion, filters, modulation, lightweight reverb, dynamics and utilities; shared tail, trim, optimized SRC, metadata and cancellation. See DSP_CORE.md for actual implemented IDs. Transient-based slicing and overlap crossfades, advanced granular/WSOLA, independent formant, FFT/spectral, analysis/modulation, additional variants and hardware are still planned. Inspect the user's REAPER waveshaper reference when provided, including its license before any code reuse.
+Core 0.9 has 47 effect types and 42 automatable parameters (including four shared granular nodes): fixed sample editing, distortion, filters, modulation, lightweight reverb, dynamics and utilities; shared tail, trim, optimized SRC, metadata and cancellation. See DSP_CORE.md for actual implemented IDs. Transient-based slicing and overlap crossfades, advanced granular/WSOLA, independent formant, FFT/spectral, expanded state-aware modulation (granular/space/dynamics and cross-node routing), additional variants and hardware are still planned. Inspect the user's REAPER waveshaper reference when provided, including its license before any code reuse.
 
 | Group | Planned nodes | Priority | Key acceptance checks |
 |---|---|---|---|

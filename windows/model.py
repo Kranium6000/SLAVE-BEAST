@@ -25,8 +25,8 @@ def find_renderer():
 def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
-    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular")):
-        raise ValueError("Rebuild slave-beast-render: editor 0.8 requires the granular DSP renderer.")
+    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular") and data.get("automation")):
+        raise ValueError("Rebuild slave-beast-render: editor 0.9 requires the automation-enabled DSP renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 
@@ -58,6 +58,71 @@ def new_node(kind, modules, rate):
                             for p in modules[kind]["parameters"]}}
 
 
+MOD_SOURCES = ("envelope","sine","triangle","saw","square","randomHold","randomSmooth","follower")
+MOD_CURVES = ("linear","smooth","exponential")
+
+
+def default_modulation(value, lo, hi):
+    return {"source":"envelope", "from":value, "to":hi if value < hi else lo,
+            "frequencyHz":1.0, "seed":1, "attackMs":10.0, "releaseMs":100.0,
+            "sensitivity":1.0, "curve":"linear", "points":[[0,0],[1,1]]}
+
+
+def validate_modulation(lane, lo, hi):
+    if not isinstance(lane, dict) or set(lane)-{"source","from","to","frequencyHz","seed","attackMs","releaseMs","sensitivity","curve","points"}:
+        raise ValueError("Invalid modulation fields")
+    lane = copy.deepcopy(lane)
+    source = lane.get("source","envelope")
+    if source not in MOD_SOURCES or lane.get("curve","linear") not in MOD_CURVES:
+        raise ValueError("Unknown modulation source or curve")
+    lane["source"]=source
+    lane["curve"]=lane.get("curve","linear")
+    for key,default,minimum,maximum in (
+        ("from",lo,lo,hi),("to",hi,lo,hi),("frequencyHz",1,.01,40),
+        ("seed",1,1,65535),("attackMs",10,.1,1000),("releaseMs",100,.1,2000),
+        ("sensitivity",1,.1,32)):
+        lane[key]=number(lane.get(key,default),minimum,maximum,key)
+    if lane["seed"]!=int(lane["seed"]):
+        raise ValueError("Modulation seed must be an integer")
+    lane["seed"]=int(lane["seed"])
+    points=lane.get("points",[[0,0],[1,1]] if source=="envelope" else [])
+    if not isinstance(points,list):
+        raise ValueError("Expected modulation point list")
+    if source=="envelope":
+        if not 2<=len(points)<=16:
+            raise ValueError("Envelope needs 2–16 points")
+        previous=-1
+        for point in points:
+            if not isinstance(point,list) or len(point)!=2:
+                raise ValueError("Expected [time, value] point pair")
+            t=number(point[0],0,1,"Point time")
+            number(point[1],0,1,"Point value")
+            if t-previous<1e-5:
+                raise ValueError("Envelope times must be strictly increasing")
+            previous=t
+        if points[0][0]!=0 or points[-1][0]!=1:
+            raise ValueError("Envelope must start at 0 and end at 1")
+    elif points:
+        raise ValueError("Only envelope source accepts points")
+    lane["points"]=points
+    return lane
+
+
+def modulation_spec(key,lane):
+    pts=";".join(f"{p[0]}={p[1]}" for p in lane["points"])
+    return ",".join(map(str,[key,lane["source"],lane["from"],lane["to"],lane["frequencyHz"],
+                         lane["seed"],lane["attackMs"],lane["releaseMs"],lane["sensitivity"],lane["curve"],pts]))
+
+
+def clip_modulation(node,parameter,lo,hi):
+    lane=node.get("modulation",{}).get(parameter)
+    if lane is None:return 0
+    count=0
+    for key in ("from","to"):
+        old=lane[key];lane[key]=max(lo,min(hi,old));count+=old!=lane[key]
+    return count
+
+
 def validate(bank, rates, modules):
     if not isinstance(bank, dict) or bank.get("schemaVersion") != 1:
         raise ValueError("Unsupported preset schema")
@@ -86,12 +151,23 @@ def validate(bank, rates, modules):
             if not isinstance(node.get("bypass", False), bool):
                 raise ValueError("Invalid bypass")
             params = modules[node["type"]]["parameters"]
-            if set(node) - {"type", "bypass"} - {p["id"] for p in params}:
+            if set(node) - {"type", "bypass", "modulation"} - {p["id"] for p in params}:
                 raise ValueError(f"Unknown parameter in {node['type']}")
             for p in params:
                 key = p["id"]
                 lo, hi = bounds(p, rate)
                 node[key] = parameter_value(p,node.get(key, min(p["default"], hi)),lo,hi)
+            lanes=node.get("modulation",{})
+            if not isinstance(lanes,dict):
+                raise ValueError("Expected modulation mapping")
+            descriptors={p["id"]:p for p in params}
+            for key,lane in lanes.items():
+                p=descriptors.get(key)
+                if not p or not p.get("modulatable"):
+                    raise ValueError(f"{node['type']}.{key} does not support modulation")
+                lanes[key]=validate_modulation(lane,*bounds(p,rate,node))
+            if lanes:node["modulation"]=lanes
+            else:node.pop("modulation",None)
             if node["type"] == "crop" and node["start"] >= node["end"]:
                 raise ValueError("Crop start must precede end")
             if node["type"]=="slice" and node["index"]>node["divisions"]:
@@ -128,10 +204,27 @@ def render_command(renderer, bank, button_id, source, output, metrics, *, trim=T
         cmd.extend(["--dry", str(dry)])
     if not trim:
         cmd.append("--no-trim")
-    for node in button["chain"]:
+    mod_rows=[]
+    for index,node in enumerate(button["chain"]):
         spec = ("!" if node.get("bypass") else "") + node["type"]
-        params = [f"{k}={v}" for k, v in node.items() if k not in ("type", "bypass")]
+        params = [f"{k}={v}" for k, v in node.items() if k not in ("type", "bypass", "modulation")]
         cmd.extend(["--fx", spec + (":" + ",".join(params) if params else "")])
+        for key,lane in node.get("modulation",{}).items():
+            spec=modulation_spec(key,lane)
+            mod_rows.append(f"{index}|{spec}")
+            cmd.extend(["--mod",spec])
+    # Windows CreateProcess has a finite command-line budget. The editor's
+    # per-render temp directory owns the optional large lane sidecar.
+    if len(subprocess.list2cmdline(cmd))>24000 and mod_rows:
+        compact=[]
+        i=0
+        while i<len(cmd):
+            if cmd[i]=="--mod":i+=2;continue
+            compact.append(cmd[i]);i+=1
+        path=Path(str(metrics)+".automation.txt")
+        path.write_text("\n".join(mod_rows)+"\n",encoding="ascii")
+        compact.extend(["--mod-file",str(path)])
+        return compact
     return cmd
 
 

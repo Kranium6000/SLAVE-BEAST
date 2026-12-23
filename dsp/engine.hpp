@@ -12,7 +12,26 @@ constexpr float max_samples_peak = 1.0f;
 enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong, HardClip, Bitcrusher, RateReduce, Wavefolder, Rectifier, Slew,
     Chebyshev, Bias, Bandpass, Notch, LowShelf, HighShelf, DCBlock, Tremolo,
     Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade, TimeStretch, PitchShift, GrainCloud, GrainFreeze };
-struct Effect { Kind kind; float a = 0.0f; float b = 0.0f; float c = 0.0f; bool bypass = false; };
+// Caller-owned, optional lanes; no allocations or per-effect lane storage when static.
+// Absolute output range in native parameter units (from/to may be inverted).
+enum class ModSource { Envelope, Sine, Triangle, Saw, Square, RandomHold, RandomSmooth, Follower };
+enum class ModCurve { Linear, Smooth, Exponential };
+constexpr unsigned max_mod_points=16;
+struct ModPoint { float time=0, value=0; }; // normalized time and source value
+struct ModLane {
+    unsigned parameter=0;
+    ModSource source=ModSource::Envelope;
+    float from=0,to=1,frequencyHz=1;
+    uint32_t seed=1;
+    float attackMs=10,releaseMs=100,sensitivity=1;
+    ModCurve curve=ModCurve::Linear;
+    unsigned pointCount=0;
+    ModPoint points[max_mod_points]{};
+};
+struct Effect {
+    Kind kind; float a=0, b=0, c=0; bool bypass=false;
+    const ModLane* modulation=nullptr; unsigned modulationCount=0;
+};
 struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
 struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; bool integer = false; };
@@ -45,6 +64,8 @@ struct ResamplerWorkspace {
 bool supported_rate(unsigned rate) noexcept;
 const Descriptor* descriptors(std::size_t& count) noexcept;
 const char* name(Kind k) noexcept;
+// The catalog exposes only genuinely supported dynamic parameters.
+bool modulatable(Kind kind,unsigned parameter) noexcept;
 // Fixed node-local reusable scratch; granular nodes additionally copy their actual input.
 std::size_t workspace_samples(const Effect& effect, unsigned rate) noexcept;
 struct ChainPlan { std::size_t peakSamples=0, scratchSamples=0, outputSamples=0, tailSamples=0, requestedTailSamples=0; };

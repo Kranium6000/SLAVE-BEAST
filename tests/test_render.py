@@ -155,6 +155,20 @@ def main():
                 assert p["tailSamples"]==24000 and 0<p["scratchCapacitySamples"]<p["audioCapacitySamples"]
             if module["id"]=="bitcrusher":
                 assert p["scratchCapacitySamples"]==0
+        # Native automation on a constant fixture; deterministic, rejects unsupported target.
+        source_mod=d/"mod-source.wav"
+        with wave.open(str(source_mod),"wb") as w:
+            w.setparams((1,2,24000,0,"NONE","not compressed"))
+            w.writeframes(struct.pack("<h",4000)*2400)
+        spec="gain,envelope,0,2,1,1,10,100,1,linear,0=0;1=1"
+        p=invoke(source_mod,d/"mod-out.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                 "--fx","gain","--mod",spec)
+        _,pcm=read_output(d/"mod-out.wav")
+        assert p["nodes"][0]["modulationLanes"]==1 and pcm[0]==0 and pcm[-1]>=7999
+        assert "does not support modulation" in invoke(source_mod,d/"bad-mod.wav","--fx","rate","--mod",spec.replace("gain,","ratio,"),ok=False)
+        assert "Duplicate modulation target" in invoke(source_mod,d/"bad-mod.wav","--fx","gain","--mod",spec,"--mod",spec,ok=False)
+        assert "invalid parameter" in invoke(source_mod,d/"bad-mod.wav","--fx","gain","--mod",spec.replace("0=0;1=1","0=0;0=1"),ok=False)
+        assert not (d/"bad-mod.wav").exists()
         # Realistic 96 kHz float32 and 24-bit extensible, plus common PCM variants.
         for bits, floating, ext, sr in [(8,False,False,8000),(16,False,False,16000),(24,False,True,44100),
                                          (32,False,False,48000),(32,True,True,96000),(32,True,False,192000)]:

@@ -66,4 +66,22 @@ int main(){
         },101);
         std::cout<<"48→"<<rate<<" Hz cold SRC, 100 ms input: "<<ms*1000<<" us\n";
     }
+    for(unsigned rate:{24000u,48000u}){
+        std::vector<float> a(rate*8,.2f);
+        ModLane mod[2]{};
+        mod[0].parameter=0;mod[0].from=45;mod[0].to=1500;mod[0].pointCount=2;
+        mod[0].points[0]={0,0};mod[0].points[1]={1,1};
+        mod[1].parameter=1;mod[1].source=ModSource::Sine;mod[1].from=.2f;mod[1].to=1;mod[1].frequencyHz=3;
+        for(unsigned lanes:{0u,1u,2u}){
+            Effect e{Kind::Ring,75,1,0,false,mod,lanes};
+            double ms=median([&]{
+                std::fill(a.begin(),a.end(),.2f);
+                Buffer x{a.data(),a.size(),a.size(),rate},none{nullptr,0,0,rate};
+                const auto t=Clock::now();
+                if(process(x,none,&e,1)!=Status::Ok)std::abort();
+                return elapsed(t);
+            });
+            std::cout<<"Ring "<<rate<<" Hz, "<<lanes<<" modulation lanes: "<<ms<<" ms\n";
+        }
+    }
 }

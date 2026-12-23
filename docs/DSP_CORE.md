@@ -1,4 +1,4 @@
-# DSP Core 0.8 — portable foundation
+# DSP Core 0.9 — portable foundation
 
 Implemented and tested on the host. ESP build, timing and physical audio remain
 unverified. The firmware remains a bring-up probe, not the soundbox firmware.
@@ -107,6 +107,15 @@ run (median of nine repeated 8-second inputs): 24 kHz chain 4.61 → 3.66 ms,
 Timing varies by host/load. **No ESP speed or latency guarantee.**
 Remaining advanced stages: advanced granular/WSOLA, formant, FFT and
 spectral effects, analysis/modulation, additional variations and hardware.
+
+## Automation (0.9)
+
+42 supported continuous parameters across 22 modules use a shared lane
+runtime with normalized envelope, LFO, deterministic random and
+pre-node envelope follower sources. Static processing retains its
+fast path. Modulation is allocation-free with ~1 kHz control evaluation
+and parameter interpolation; coefficients update at control ticks.
+See [AUTOMATION.md](AUTOMATION.md) for precise support and constraints.
 
 ## Granular DSP and storage (0.8)
 

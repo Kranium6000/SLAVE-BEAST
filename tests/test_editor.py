@@ -53,6 +53,13 @@ rejects(lambda b: b["buttons"][0].update(chain=[{"type":"repeat","passes":1.5}])
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"slice","divisions":2,"index":3}]))
 assert model.bounds(modules["slice"]["parameters"][1],24000,{"type":"slice","divisions":4})==(1,4)
 assert model.parameter_value(modules["repeat"]["parameters"][0],3.0,1,8)==3
+assert modules["ring"]["parameters"][0]["modulatable"]
+assert not modules["rate"]["parameters"][0]["modulatable"]
+rejects(lambda b:b["buttons"][0].update(chain=[{"type":"rate","modulation":{"ratio":{"source":"sine"}}}]))
+rejects(lambda b:b["buttons"][0].update(chain=[{"type":"ring","modulation":{"frequencyHz":{"to":99999}}}]))
+rejects(lambda b:b["buttons"][0].update(chain=[{"type":"ring","modulation":{"frequencyHz":{"points":[[0,0],[0,1],[1,1]]}}}]))
+rejects(lambda b:b["buttons"][0].update(chain=[{"type":"ring","modulation":{"frequencyHz":{"source":"square","points":[[0,0],[1,1]]}}}]))
+
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     captured=capture.CaptureBuffer(48000,.01)
@@ -108,4 +115,32 @@ with tempfile.TemporaryDirectory() as tmp:
         data=json.loads(m.read_text())
         assert data["outputSamples"]>0 and data["outputEnvelope"]
         assert data["scratchCapacitySamples"]==max((n["scratchSamples"] for n in data["nodes"]),default=0)
-print("Editor model and all four six-preset banks passed")
+    automation=model.read_bank(model.ROOT/"docs"/"PRESET_MODULATION.json",rates,modules)
+    model.save_bank(folder/"auto.json",automation,rates,modules)
+    assert model.read_bank(folder/"auto.json",rates,modules)==automation
+    for i in range(6):
+        wet,dry,m=folder/f"auto-{i}.wav",folder/f"auto-{i}-dry.wav",folder/f"auto-{i}.json"
+        subprocess.run(model.render_command(renderer,automation,i,source,wet,m,dry=dry),check=True,capture_output=True)
+        data=json.loads(m.read_text())
+        assert data["outputSamples"]>0 and data["outputEnvelope"]
+        assert sum(n["modulationLanes"] for n in data["nodes"])==sum(len(n.get("modulation",{})) for n in automation["buttons"][i]["chain"])
+    # Long Windows command lines are compacted into an owned temporary sidecar.
+    big=copy.deepcopy(automation)
+    points=[[i/15,(i%3)/2] for i in range(16)]
+    big["buttons"][0]["chain"]=[{"type":"peakEq","modulation":{
+        "frequencyHz":{"points":points,"from":400,"to":1200},
+        "gainDb":{"points":points,"from":0,"to":0},
+        "q":{"points":points,"from":.7,"to":.7}
+    }} for _ in range(64)]
+    big=model.validate(big,rates,modules)
+    wet,m=folder/"big.wav",folder/"big.json"
+    cmd=model.render_command(renderer,big,0,source,wet,m,trim=False)
+    assert "--mod-file" in cmd and "--mod" not in cmd
+    subprocess.run(cmd,check=True,capture_output=True)
+    data=json.loads(m.read_text())
+    assert len(data["nodes"])==64 and all(n["modulationLanes"]==3 for n in data["nodes"])
+    node=copy.deepcopy(automation["buttons"][1]["chain"][0])
+    node["modulation"]["frequencyHz"]["to"]=10000
+    assert model.clip_modulation(node,"frequencyHz",0,3920)==1
+    assert node["modulation"]["frequencyHz"]["to"]==3920
+print("Editor model and all five six-preset banks passed")

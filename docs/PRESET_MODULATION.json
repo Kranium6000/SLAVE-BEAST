@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id": 0, "name": "Original", "processingSampleRate": 48000, "chain": []},
+    {"id": 1, "name": "Ascending Demon", "processingSampleRate": 24000, "chain": [
+      {"type": "ring", "frequencyHz": 50, "mix": 0.8, "modulation": {
+        "frequencyHz": {"source":"envelope","from":40,"to":1700,"curve":"exponential","points":[[0,0],[0.2,0.12],[0.8,0.65],[1,1]]}
+      }},
+      {"type":"lowpass","frequencyHz":5000}
+    ]},
+    {"id": 2, "name": "Talking Filter", "processingSampleRate": 24000, "chain": [
+      {"type":"bandpass","frequencyHz":900,"q":3,"modulation":{
+        "frequencyHz":{"source":"follower","from":350,"to":3200,"attackMs":5,"releaseMs":120,"sensitivity":5}
+      }},
+      {"type":"waveshape","drive":3,"mix":0.65}
+    ]},
+    {"id": 3, "name": "Broken Machine", "processingSampleRate": 16000, "chain": [
+      {"type":"rateReduce","targetHz":2700,"mix":0.9,"modulation":{
+        "targetHz":{"source":"randomHold","from":300,"to":7000,"frequencyHz":8,"seed":417}
+      }},
+      {"type":"bitcrusher","bits":5,"drive":2,"mix":0.75}
+    ]},
+    {"id": 4, "name": "Throbbing Void", "processingSampleRate": 24000, "chain": [
+      {"type":"ring","frequencyHz":65,"mix":0.6,"modulation":{
+        "frequencyHz":{"source":"randomSmooth","from":23,"to":260,"frequencyHz":3,"seed":19},
+        "mix":{"source":"sine","from":0.35,"to":1,"frequencyHz":1.5}
+      }},
+      {"type":"reverb","size":1.4,"decaySeconds":1.6,"mix":0.45}
+    ]},
+    {"id": 5, "name": "Devour", "processingSampleRate": 24000, "chain": [
+      {"type":"wavefolder","drive":3,"bias":0,"mix":0.85,"modulation":{
+        "drive":{"source":"envelope","from":1,"to":12,"curve":"smooth","points":[[0,0],[0.35,1],[0.6,0.2],[1,0.85]]},
+        "bias":{"source":"triangle","from":-0.8,"to":0.8,"frequencyHz":1.8}
+      }},
+      {"type":"dcBlock","frequencyHz":20},
+      {"type":"echo","delayMs":160,"feedback":0.4,"modulation":{
+        "feedback":{"source":"envelope","from":0.15,"to":0.65,"points":[[0,0],[1,1]]}
+      }}
+    ]}
+  ],
+  "maxRecordingSeconds": 8,
+  "maxOutputSeconds": 16,
+  "latencyBudgetMs": 1000,
+  "captureSampleRate": 48000
+}

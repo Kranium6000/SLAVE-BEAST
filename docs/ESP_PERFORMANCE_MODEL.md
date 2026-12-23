@@ -29,6 +29,10 @@ capture/playback and drastically change release latency.
 
 Memory estimates conservatively sum separate logical buffers (including some with disjoint lifetimes), retained dry PCM, output PCM, and kernel; no allocator, stack, DMA, or OS usage. Identity output reuses the working buffer. This is intentionally not an actual firmware PSRAM peak. 0.8 removes varispeed scratch and sizes working/scratch by actual chain lengths. Firmware still needs explicit allocation and heap measurements.
 
+## Automation (0.9)
+
+Active lanes are charged extra hypothetical per-sample costs plus control-tick costs at approximately 1 kHz. Lane storage is accounted separately. Static chains are unchanged. These coefficients remain uncalibrated.
+
 ## Next steps
 
 1 second is an advisory goal, not a hard limit. Feedback during longer rendering must be immediate and interruptible.
