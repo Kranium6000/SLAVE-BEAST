@@ -89,3 +89,16 @@ Verified 8/16/24/32 PCM, float32, extensible, 44.1/96/192 kHz imports, stereo
 downmix, empty/silent, internal silence preservation, sample counts, ceiling,
 module metadata, presets, output guard, malformed WAV and NaN rejection,
 unknown parameters and output duration bounds.
+
+## Editor preview mode (0.5)
+
+Add `--dry PRE_FX.wav` to a normal renderer call to also write a peak-limited
+WAV of the prepared input, after SRC and optional trim, before effects. The
+metrics include `drySamples`, `inputEnvelope` (original downmixed input),
+`outputEnvelope` (post-limit wet audio), and `previewMs`. Each envelope is
+a list of at most 640 min/max pairs. Input, wet, dry and metrics paths must
+be distinct; overwrite protection also applies to the dry WAV. Preview
+work is excluded from DSP timing but included in total host render time.
+The `--list-json` catalog advertises `preview: true` so incompatible renderers
+can be rejected at editor startup. Dry and wet are peak-limited independently;
+these files are not loudness-matched.

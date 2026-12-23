@@ -81,6 +81,21 @@ def main():
         assert "capacity exceeded" in invoke(wav, d/"bad.wav", "--no-trim", "--max-output", "1",
                                              "--fx", "rate:ratio=0.5", ok=False)
         assert not (d/"bad.wav").exists()
+        # Preview mode: exact same DSP plus trimmed pre-FX / wet WAVs and bounded envelopes.
+        wet, dry = d/"wet.wav", d/"dry.wav"
+        p = invoke(wav, wet, "--dry", dry, "--rate", 24000, "--fx", "rate:ratio=0.5")
+        assert p["previewMs"] >= 0 and p["drySamples"] > 0
+        assert p["outputSamples"] == 2*p["drySamples"]
+        assert 0 < len(p["inputEnvelope"]) <= 640 and 0 < len(p["outputEnvelope"]) <= 640
+        assert all(lo <= hi for lo,hi in p["inputEnvelope"]+p["outputEnvelope"])
+        assert max(abs(v) for pair in p["outputEnvelope"] for v in pair) <= .300001
+        assert len(read_output(dry)[1]) == p["drySamples"]
+        plain, plain_dry = d/"plain.wav", d/"plain-dry.wav"
+        invoke(wav, plain, "--dry", plain_dry)
+        assert plain.read_bytes() == plain_dry.read_bytes()
+        assert "different files" in invoke(wav,d/"collision.wav","--dry",wav,"--overwrite",ok=False)
+        assert "Dry output exists" in invoke(wav,d/"collision.wav","--dry",dry,ok=False)
+        assert not (d/"collision.wav").exists()
         # Realistic 96 kHz float32 and 24-bit extensible, plus common PCM variants.
         for bits, floating, ext, sr in [(8,False,False,8000),(16,False,False,16000),(24,False,True,44100),
                                          (32,False,False,48000),(32,True,True,96000),(32,True,False,192000)]:
@@ -101,8 +116,9 @@ def main():
         # Empty and silent produce a valid zero-frame WAV.
         for n in [0,800]:
             p=d/f"silent-{n}.wav";riff(p,8000,1,16,[b"\0\0"]*n)
-            m=invoke(p,d/f"silence-out-{n}.wav")
+            m=invoke(p,d/f"silence-out-{n}.wav","--dry",d/f"silence-dry-{n}.wav")
             assert m["outputSamples"]==0 and read_output(d/f"silence-out-{n}.wav")[1]==()
+            assert m["drySamples"]==0 and not m["outputEnvelope"]
         # Reject malformed and non-finite WAV, without producing output.
         broken=d/"broken.wav";broken.write_bytes(b"RIFF\xff\xff\xff\x7fWAVE")
         assert "RIFF length" in invoke(broken,d/"broken-output.wav",ok=False)

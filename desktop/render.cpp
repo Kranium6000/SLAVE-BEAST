@@ -1,6 +1,7 @@
 #include "../dsp/engine.hpp"
 #include "wav.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -27,7 +28,7 @@ struct Settings {
     float ceiling=0.3f;
     bool trim=true,overwrite=false;
     TrimConfig trimConfig{};
-    std::string input,output,metrics;
+    std::string input,output,metrics,dry;
     std::vector<Effect> chain;
 };
 const char* status(Status s){
@@ -74,7 +75,7 @@ Effect effect(const std::string& spec){
     return {d->kind,p[0],p[1],p[2],bypass};
 }
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.3\n"
+    std::cout<<"SLAVE BEAST desktop render 0.5\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
@@ -84,6 +85,7 @@ void help(){
       <<"  --max-input S      import duration limit (default 8 s)\n"
       <<"  --max-output S     render duration limit (default 16 s)\n"
       <<"  --ceiling R        final digital peak (default 0.3; not an SPL limit)\n"
+      <<"  --dry FILE         limited pre-effect audition WAV + waveform metrics\n"
       <<"  --metrics FILE     write JSON timings/metadata, host only\n"
       <<"  --overwrite        permit existing output/metrics files (never input)\n"
       <<"  --list-json        module descriptors for host UI\n"
@@ -91,7 +93,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.3\",\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.5\",\"preview\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -120,6 +122,7 @@ Settings parse(const std::vector<std::string>& argv){
         else if(opt=="--max-output")c.maxOutput=number(value());
         else if(opt=="--ceiling")c.ceiling=decimal(value());
         else if(opt=="--metrics")c.metrics=value();
+        else if(opt=="--dry")c.dry=value();
         else if(opt=="--overwrite")c.overwrite=true;
         else throw std::runtime_error("Unknown option: "+opt);
     }
@@ -131,12 +134,28 @@ bool same_path(const fs::path& a,const fs::path& b){
     if(fs::absolute(a).lexically_normal()==fs::absolute(b).lexically_normal())return true;
     return fs::exists(a)&&fs::exists(b)&&fs::equivalent(a,b);
 }
+using Envelope=std::vector<std::array<float,2>>;
+Envelope envelope(const float* data,std::size_t n){
+    const auto bins=std::min<std::size_t>(640,n);Envelope result;result.reserve(bins);
+    for(std::size_t i=0;i<bins;++i){
+        const auto first=i*n/bins,last=(i+1)*n/bins;
+        const auto mm=std::minmax_element(data+first,data+last);
+        result.push_back({*mm.first,*mm.second});
+    }
+    return result;
+}
+void envelope_json(std::ostream& out,const Envelope& e){
+    out<<"[";bool first=true;for(const auto& v:e){if(!first)out<<",";first=false;out<<"["<<v[0]<<","<<v[1]<<"]";}out<<"]";
+}
 struct Metrics {
     unsigned sourceRate=0,sourceChannels=0;
     std::size_t sourceSamples=0,preparedSamples=0,trimFirst=0,trimLast=0,trimmedSamples=0,renderedSamples=0,outputSamples=0;
     double importMs=0,inputSrcMs=0,trimMs=0,dspMs=0,outputSrcMs=0,pcmMs=0,exportMs=0,totalMs=0;
     float trimThreshold=0,peakBeforeLimit=0,peakAfterLimit=0;
     std::vector<NodeMetrics> nodes;
+    Envelope inputEnvelope,outputEnvelope;
+    double previewMs=0;
+    std::size_t drySamples=0;
 };
 void on_node(void* p,const NodeMetrics& m){
     // reserve max chain size before calling process, so callback does not allocate.
@@ -148,7 +167,7 @@ std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.3\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.5\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples
@@ -162,15 +181,23 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
         out<<"{\"index\":"<<n.index<<",\"id\":\""<<name(n.kind)<<"\",\"inputSamples\":"<<n.inputSamples
            <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<'}';
     }
-    out<<"]\n}\n";
+    out<<"]";
+    if(!c.dry.empty()){
+        out<<",\n  \"previewMs\": "<<m.previewMs<<",\n  \"drySamples\": "<<m.drySamples<<",\n  \"inputEnvelope\": ";
+        envelope_json(out,m.inputEnvelope);out<<",\n  \"outputEnvelope\": ";envelope_json(out,m.outputEnvelope);
+    }
+    out<<"\n}\n";
 }
 int render(const Settings& c){
-    const auto inpath=fs::u8path(c.input),outpath=fs::u8path(c.output),metricpath=fs::u8path(c.metrics);
+    const auto inpath=fs::u8path(c.input),outpath=fs::u8path(c.output),metricpath=fs::u8path(c.metrics),drypath=fs::u8path(c.dry);
     if(same_path(inpath,outpath)||(!c.metrics.empty()&&(same_path(inpath,metricpath)||same_path(outpath,metricpath))))throw std::runtime_error("Input, output and metrics must be different files");
+    if(!c.dry.empty()&&(same_path(inpath,drypath)||same_path(outpath,drypath)||(!c.metrics.empty()&&same_path(metricpath,drypath))))throw std::runtime_error("Preview and other files must be different files");
+    if(!c.overwrite&&!c.dry.empty()&&fs::exists(drypath))throw std::runtime_error("Dry output exists");
     if(!c.overwrite&&(fs::exists(outpath)||(!c.metrics.empty()&&fs::exists(metricpath))))throw std::runtime_error("Output exists; choose a different path or use --overwrite");
     Metrics m;m.nodes.reserve(c.chain.size());const auto total_start=clock_us(nullptr);auto start=clock_us(nullptr);
     auto source=slavebeast::desktop::read_wav(inpath,c.maxInput);
     m.importMs=elapsed(start);m.sourceRate=source.rate;m.sourceChannels=source.channels;m.sourceSamples=source.mono.size();
+    if(!c.dry.empty()){start=clock_us(nullptr);m.inputEnvelope=envelope(source.mono.data(),source.mono.size());m.previewMs+=elapsed(start);}
     const auto cap=static_cast<std::size_t>(std::floor(c.maxOutput*c.rate));
     if(!cap)throw std::runtime_error("Output limit too short");
     std::vector<float> audio(cap),scratch(cap);
@@ -191,6 +218,18 @@ int render(const Settings& c){
     TrimResult tr{};tr.last=working.count;
     if(c.trim)checked(trim(working,c.trimConfig,tr),"Trim");
     m.trimMs=elapsed(start);m.trimFirst=tr.first;m.trimLast=tr.last;m.trimThreshold=tr.threshold;m.trimmedSamples=working.count;
+    std::vector<int16_t> dryPcm;
+    if(!c.dry.empty()){
+        start=clock_us(nullptr);
+        const auto dry_n=count_at(working.count,c.rate,c.outRate);
+        if(dry_n>static_cast<std::size_t>(std::floor(c.maxOutput*c.outRate)))throw std::runtime_error("Dry output duration exceeded");
+        std::vector<float> dryAudio(std::max<std::size_t>(1,dry_n));
+        Buffer dry{dryAudio.data(),0,dryAudio.size(),c.outRate};
+        checked(resample(working,dry,c.outRate,*kernel),"Dry preview SRC");
+        peak_limit(dry,c.ceiling);dryPcm.resize(dry.count);
+        checked(float_to_pcm16(dry,dryPcm.data(),dryPcm.size(),c.ceiling),"Dry preview PCM");
+        m.drySamples=dry.count;m.previewMs+=elapsed(start);
+    }
     start=clock_us(nullptr);
     Hooks hooks{&m,nullptr,clock_us,on_node};
     checked(process(working,work,c.chain.data(),c.chain.size(),hooks),"DSP");
@@ -204,7 +243,14 @@ int render(const Settings& c){
     m.peakBeforeLimit=peak(rendered);peak_limit(rendered,c.ceiling);m.peakAfterLimit=peak(rendered);
     std::vector<int16_t> pcm(rendered.count);checked(float_to_pcm16(rendered,pcm.data(),pcm.size(),c.ceiling),"PCM");
     m.pcmMs=elapsed(start);start=clock_us(nullptr);
-    slavebeast::desktop::write_pcm16(outpath,c.outRate,pcm);m.exportMs=elapsed(start);m.totalMs=elapsed(total_start);
+    slavebeast::desktop::write_pcm16(outpath,c.outRate,pcm);m.exportMs=elapsed(start);
+    if(!c.dry.empty()){
+        start=clock_us(nullptr);
+        m.outputEnvelope=envelope(rendered.data,rendered.count);
+        slavebeast::desktop::write_pcm16(drypath,c.outRate,dryPcm);
+        m.previewMs+=elapsed(start);
+    }
+    m.totalMs=elapsed(total_start);
     if(!c.metrics.empty()){
         std::ofstream out(metricpath);if(!out)throw std::runtime_error("Cannot write metrics file");metrics_json(out,c,m);out.flush();if(!out)throw std::runtime_error("Failed writing metrics");
     }

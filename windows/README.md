@@ -1,41 +1,63 @@
-# SLAVE BEAST — Chain Editor 0.4
+# SLAVE BEAST — Chain Editor 0.5
 
-Offline Windows editor prototype. No ESP required.
+Offline Windows editor. No ESP required.
 
 ## Run
 
-Install Python 3.10+ (including Tcl/Tk) and build the native renderer with a C++17
-compiler. From the repository root in a Developer Command Prompt (MSVC):
+Install Python 3.10+ (including Tcl/Tk). Microphone recording uses the optional
+PortAudio-backed Python package sounddevice:
+
+```bat
+py -3 -m pip install -r windows\requirements.txt
+```
+
+WAV import and rendering work without that dependency. Build or **rebuild** the
+native renderer (version 0.5 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
 windows\launch_editor.cmd
 ```
 
-Alternatively use CMake and build Release; the launcher finds the renderer in
-the repository root, build/Release, build, windows, or PATH. If not found, select
-the compiled executable in the dialog.
+Alternatively use CMake and build Release; the launcher looks for the renderer
+in the repo root, build/Release, build, windows, or PATH. If not found, select the
+compiled executable. An old renderer is rejected with a rebuild message.
 
 ## Workflow
 
-1. Select one of six buttons; rename it or select processing sample rate.
-2. Add effects from the native catalog. Select a node, enter parameter values
-   and click Apply parameters (or Enter). Unapplied field edits are discarded
-   on selection changes. Move, duplicate, bypass, or delete nodes.
-3. Import a voice WAV, optionally auto-trim, then Audition. Windows playback
-   uses winsound; Stop cancels a render or stops playback. A new audition
-   replaces the previous one. Export WAV saves the last successful audition.
-4. Save As writes a schema-1 bank JSON; Open loads a supported bank. The example
-   bank is not overwritten unless explicitly selected as a save destination.
+1. **Record** opens the default microphone and captures mono PCM16, preferably
+   at 48 kHz. Click **Finish recording** or wait for the bank's input duration
+   limit (8 seconds by default). **Mic…** selects an input device. Alternatively
+   import a WAV. Recording does not monitor the microphone through the speaker.
+2. Select a button preset. Add effects, drag rows to reorder, or use the move,
+   duplicate, bypass and delete controls. Lowering the processing rate clamps
+   incompatible frequency parameters to their valid bounds, undoable.
+3. Edit sliders or enter precise numbers (Enter or leave field to commit).
+   Frequency/delay sliders use logarithmic scaling where their ranges permit.
+   Individual Reset and bank Undo/Redo (Ctrl+Z/Ctrl+Y) are available.
+4. Auto-render (default on) debounces edits for 240 ms, cancels outdated jobs
+   and caches the current result. The same source is used across all six
+   presets. Optional Replay after render automatically plays the new wet sound;
+   off by default. **Pre-FX** and **Wet** audition the same prepared take with
+   or without the effect chain; Space toggles wet playback/stop when focus is
+   outside input controls. Compare source/wet min/max waveforms on a shared time
+   axis at fixed full scale. Shaded regions indicate auto-trim cuts.
+5. Export WAV saves the last successful wet audition. Save/Save As and Open
+   manage schema-1 bank JSON. Recordings/previews are temporary and removed
+   on normal exit; export any wet take you want to keep. No automatic external
+   audio uploads.
 
-The audition uses the native shared C++ renderer, not a second DSP implementation.
-Parameters and ranges come from its metadata; frequency bounds follow rate.
-The host render and per-node timings are shown separately from the ESP
-latency target. The input/output limits and digital peak ceiling are enforced by
-the renderer. PC numbers are **not** predictions of device performance.
+The dry signal is after input SRC and automatic trim but before the effect chain;
+the input waveform is the original downmixed source (before trim). Dry and
+wet previews are independently peak-limited to the renderer ceiling, not
+loudness-matched. The digital ceiling alone is not a calibrated SPL limit.
+
+PC DSP time and full render time (including dry-preview/waveform generation)
+are separate from the ESP target. Device measurements are not yet available.
 Auto-trim is an audition option, not a persisted firmware setting yet.
 
-Python/Tkinter is a dependency-light prototype UI; no installer, device transfer,
-microphone capture, or native Windows execution test yet. Non-Windows users can
-render and export but in-app playback is not supported. Headless editor-model
-tests run with the renderer; interactive UI/audio remain to be tested on Windows.
+Python/Tkinter is the prototype frontend; sounddevice is needed only for
+recording. Windows audition uses winsound. Non-Windows users can render/export
+but in-app playback is not supported. Device transfer and installer remain
+pending. Model, preview integration and capture-buffer tests have been run on
+Linux; interactive UI, real microphone and Windows playback are not yet verified.

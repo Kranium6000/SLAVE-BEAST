@@ -1,4 +1,4 @@
-"""SLAVE BEAST desktop chain editor; Python 3.10+ and native renderer."""
+"""SLAVE BEAST — offline desktop chain editor (Python 3.10+)."""
 import argparse
 import copy
 import json
@@ -7,37 +7,122 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+import capture
 import model
 
-BG = "#17191d"
-PANEL = "#22252a"
-FG = "#e3e3df"
-DIM = "#a9adb5"
-ACCENT = "#b33d48"
+BG = "#111318"
+PANEL = "#191c23"
+SURFACE = "#232731"
+BORDER = "#303541"
+FG = "#e7e9ed"
+DIM = "#9ca4b3"
+ACCENT = "#b93c4e"
+WET = "#ed7787"
+DRY = "#86b6bb"
+FONT = "Segoe UI"
 NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "rate":"Varispeed", "crop":"Crop", "lowpass":"Low-pass", "highpass":"High-pass",
          "allpass":"All-pass", "peakEq":"Peak EQ", "waveshape":"Waveshaper", "normalize":"Normalize"}
+LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
+          "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
+          "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain"}
 
 
 def title(kind):
     return NAMES.get(kind, kind)
 
 
+def fmt(value):
+    return f"{value:.6g}"
+
+
+class Waves(tk.Canvas):
+    """Two true min/max envelopes on a shared time axis; fixed full-scale amplitude."""
+    def __init__(self, parent):
+        super().__init__(parent, height=160, bg=PANEL, highlightthickness=0)
+        self.input = None
+        self.output = None
+        self.bind("<Configure>", lambda _: self.draw())
+
+    def draw(self):
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 100 or height < 80:
+            return
+        left, right = 95, width - 18
+        usable = right - left
+        span = max(self.input["duration"] if self.input else 0,
+                   self.output["duration"] if self.output else 0, .001)
+        track = (height - 29) / 2
+        for index, (label, data, color) in enumerate((
+                ("INPUT", self.input, DRY), ("WET", self.output, WET))):
+            y = 5 + track * index
+            center = y + track / 2
+            amplitude = max(2, track / 2 - 7)
+            self.create_rectangle(left, y, right, y+track-4, fill=BG, outline="")
+            self.create_text(12, center-8, text=label, anchor="w", fill=color, font=(FONT,10,"bold"))
+            self.create_text(12, center+10, text=f"{data['duration']:.2f} s" if data else "—",
+                             anchor="w", fill=DIM, font=(FONT,9))
+            if data and index == 0 and data.get("trim") is not None:
+                start, end = data["trim"]
+                a = left + usable * max(0, min(span, start)) / span
+                b = left + usable * max(0, min(span, end)) / span
+                x_end = left + usable * data["duration"] / span
+                self.create_rectangle(left, y, a, y+track-4, fill="#39252e", outline="")
+                self.create_rectangle(b, y, x_end, y+track-4, fill="#39252e", outline="")
+            self.create_line(left, center, right, center, fill=BORDER)
+            if not data:
+                self.create_text(left+14, center, anchor="w", fill=DIM, text="No audio")
+                continue
+            points = data["envelope"]
+            extent = usable * data["duration"] / span
+            for i, (low, high) in enumerate(points):
+                x = left + extent * (i+.5) / max(len(points), 1)
+                lo, hi = max(-1, min(1, low)), max(-1, min(1, high))
+                self.create_line(x, center-amplitude*hi, x, center-amplitude*lo, fill=color,
+                                 width=max(1, min(3, extent / max(len(points), 1))))
+        if self.input or self.output:
+            for i in range(6):
+                x = left + usable*i/5
+                self.create_line(x, height-21, x, height-17, fill=DIM)
+                self.create_text(x, height-8, text=f"{span*i/5:.2f}", fill=DIM,
+                                 anchor="e" if i == 5 else ("w" if i == 0 else "center"),
+                                 font=(FONT,8))
+            self.create_text(12,height-8,text="seconds",anchor="w",fill=DIM,font=(FONT,8))
+
+
 class Editor:
     def __init__(self, root, renderer, rates, modules):
         self.root, self.renderer, self.rates, self.modules = root, renderer, rates, modules
         self.bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
+        self.saved = copy.deepcopy(self.bank)
         self.bank_path = None
-        self.dirty = False
+        self.history = model.History()
+        self.edit_group = None
         self.button_id, self.node_id = 0, None
         self.source = None
+        self.input_view = None
         self.result = None
         self.job = None
+        self.generation = 0
+        self.pending = None
+        self.play_when_ready = None
+        self.play_timer = None
+        self.playing = False
+        self.recorder = None
+        self.device = None
+        self.device_name = "Default microphone"
         self.work = tempfile.TemporaryDirectory(prefix="slave-beast-")
-        self.sequence = 0
+        self.render_root = Path(self.work.name) / "renders"
+        self.render_root.mkdir()
+        self.capture_path = Path(self.work.name) / "recording.wav"
+        self.refreshing = False
+        self.parameter_controls = {}
+        self.drag_origin = None
         self.build()
         self.refresh()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -50,407 +135,786 @@ class Editor:
     def chain(self):
         return self.button["chain"]
 
+    @property
+    def dirty(self):
+        return self.bank != self.saved
+
     def build(self):
         r = self.root
         r.title("SLAVE BEAST — Chain Editor")
-        r.geometry("1100x680")
-        r.minsize(890, 550)
+        r.geometry("1280x850")
+        r.minsize(1050, 780)
         r.configure(bg=BG)
         style = ttk.Style(r)
         style.theme_use("clam")
-        style.configure(".", background=BG, foreground=FG, fieldbackground=PANEL,
-                        bordercolor=PANEL, troughcolor=PANEL, font=("Segoe UI", 10))
-        style.configure("TButton", background=PANEL, padding=(10, 7))
-        style.map("TButton", background=[("active", "#373b42"), ("disabled", BG)],
-                  foreground=[("disabled", "#777a80")])
+        style.configure(".", background=BG, foreground=FG, fieldbackground=SURFACE,
+                        bordercolor=BORDER, troughcolor=BG, font=(FONT,10))
+        style.configure("Panel.TFrame", background=PANEL)
+        style.configure("Panel.TLabel", background=PANEL)
+        style.configure("Dim.TLabel", background=PANEL, foreground=DIM)
+        style.configure("TButton", background=SURFACE, padding=(12,7), relief="flat", borderwidth=0)
+        style.map("TButton", background=[("active", "#343b49"), ("disabled", PANEL)],
+                  foreground=[("disabled", "#636b78")])
         style.configure("Accent.TButton", background=ACCENT, foreground="white")
-        style.configure("TCombobox", selectbackground=PANEL, selectforeground=FG)
-        style.map("TCombobox", fieldbackground=[("readonly", PANEL)])
-        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, rowheight=36)
-        style.map("Treeview", background=[("selected", ACCENT)])
-        style.configure("Treeview.Heading", background=BG, foreground=DIM)
-        r.option_add("*TCombobox*Listbox.background", PANEL)
+        style.map("Accent.TButton", background=[("active", "#d34b60"), ("disabled", PANEL)])
+        style.configure("TCheckbutton", background=PANEL, padding=4)
+        style.configure("TCombobox", selectbackground=SURFACE, selectforeground=FG)
+        style.map("TCombobox", fieldbackground=[("readonly", SURFACE)])
+        style.configure("TEntry", insertcolor=FG, padding=5)
+        style.configure("Treeview", background=PANEL, fieldbackground=PANEL,
+                        rowheight=36, borderwidth=0)
+        style.map("Treeview", background=[("selected", "#4b2a38")])
+        style.configure("Treeview.Heading", background=SURFACE, foreground=DIM, relief="flat")
+        style.configure("Horizontal.TScale", background=PANEL, troughcolor=SURFACE, sliderlength=18)
+        r.option_add("*TCombobox*Listbox.background", SURFACE)
         r.option_add("*TCombobox*Listbox.foreground", FG)
         r.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
 
-        top = ttk.Frame(r, padding=14)
+        top = ttk.Frame(r, padding=(18,12))
         top.pack(fill="x")
-        ttk.Label(top, text="SLAVE BEAST", font=("Segoe UI", 20, "bold")).pack(side="left")
+        ttk.Label(top, text="SLAVE BEAST", font=(FONT,21,"bold")).pack(side="left")
+        self.file_label = ttk.Label(top, foreground=DIM)
+        self.file_label.pack(side="left", padx=20)
         for label, fn in (("Save As", self.save_as), ("Save", self.save), ("Open", self.open_bank)):
             ttk.Button(top, text=label, command=fn).pack(side="right", padx=3)
-        self.file_label = ttk.Label(top, foreground=DIM)
-        self.file_label.pack(side="right", padx=12)
-        body = ttk.Panedwindow(r, orient="horizontal")
-        body.pack(fill="both", expand=True, padx=14, pady=(0, 10))
-        left, mid, right = (ttk.Frame(body, padding=8) for _ in range(3))
-        body.add(left, weight=1); body.add(mid, weight=3); body.add(right, weight=3)
-        ttk.Label(left, text="BUTTONS").pack(anchor="w", pady=(0, 8))
-        self.buttons = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground=ACCENT,
+        self.redo_button = ttk.Button(top, text="Redo", command=self.redo)
+        self.redo_button.pack(side="right", padx=3)
+        self.undo_button = ttk.Button(top, text="Undo", command=self.undo)
+        self.undo_button.pack(side="right", padx=3)
+
+        body = ttk.Frame(r)
+        body.pack(fill="both", expand=True, padx=16, pady=(0,12))
+        body.columnconfigure(0, minsize=194, weight=0)
+        body.columnconfigure(1, minsize=390, weight=2)
+        body.columnconfigure(2, minsize=310, weight=1)
+        body.rowconfigure(0, weight=1)
+        left, mid, right = [ttk.Frame(body, style="Panel.TFrame", padding=14) for _ in range(3)]
+        for col, frame in enumerate((left,mid,right)):
+            frame.grid(row=0,column=col,sticky="nsew",padx=(0,9) if col<2 else 0)
+
+        self.heading(left, "Presets")
+        self.buttons = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground="#4b2a38",
                                   selectforeground="white", borderwidth=0, highlightthickness=0,
-                                  font=("Segoe UI", 11), exportselection=False, height=8, width=19)
-        self.buttons.pack(fill="x")
+                                  activestyle="none", font=(FONT,11), exportselection=False,
+                                  height=6, width=19)
+        self.buttons.pack(fill="x", pady=(1,12), ipady=7)
         self.buttons.bind("<<ListboxSelect>>", self.select_button)
-        ttk.Label(left, text="Name").pack(anchor="w", pady=(16, 3))
+        ttk.Label(left, text="Preset name", style="Dim.TLabel").pack(anchor="w",pady=(3,4))
         self.name = ttk.Entry(left)
         self.name.pack(fill="x")
         self.name.bind("<Return>", self.rename)
         self.name.bind("<FocusOut>", self.rename)
-        ttk.Label(left, text="Processing rate (Hz)").pack(anchor="w", pady=(12, 3))
-        self.rate = ttk.Combobox(left, values=rates_as_text(self.rates), state="readonly", width=12)
+        ttk.Label(left, text="Processing rate", style="Dim.TLabel").pack(anchor="w",pady=(14,4))
+        self.rate = ttk.Combobox(left, values=[f"{n/1000:g} kHz" for n in self.rates],
+                                 state="readonly", width=13)
         self.rate.pack(fill="x")
         self.rate.bind("<<ComboboxSelected>>", self.change_rate)
         self.trim = tk.BooleanVar(value=True)
-        ttk.Checkbutton(left, text="Auto-trim audition", variable=self.trim,
-                        command=self.invalidate).pack(anchor="w", pady=(13, 0))
+        ttk.Checkbutton(left, text="Auto-trim silence", variable=self.trim,
+                        command=self.invalidate).pack(anchor="w",pady=(12,0))
 
-        ttk.Label(mid, text="EFFECT CHAIN").pack(anchor="w", pady=(0, 8))
-        self.tree = ttk.Treeview(mid, columns=("effect", "time"), show="headings", selectmode="browse")
-        self.tree.heading("effect", text="Input → output")
-        self.tree.heading("time", text="Host ms")
-        self.tree.column("effect", width=190, minwidth=110)
-        self.tree.column("time", width=75, minwidth=65, stretch=False, anchor="e")
-        self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<<TreeviewSelect>>", self.select_node)
-        bar = ttk.Frame(mid)
-        bar.pack(fill="x", pady=6)
-        for label, fn in (("↑", lambda:self.move(-1)), ("↓", lambda:self.move(1)),
-                          ("Copy", self.duplicate), ("Bypass", self.bypass), ("Delete", self.delete)):
-            ttk.Button(bar, text=label, command=fn, width=6).pack(side="left", padx=1)
-        add = ttk.Frame(mid)
-        add.pack(fill="x")
-        self.effect_ids = sorted(self.modules, key=lambda k:(self.modules[k]["category"], title(k)))
-        self.kind = ttk.Combobox(add, values=[f"{title(k)}  ·  {self.modules[k]['category']}" for k in self.effect_ids],
+        head = ttk.Frame(mid, style="Panel.TFrame")
+        head.pack(fill="x", pady=(0,10))
+        ttk.Label(head,text="Effect chain",font=(FONT,13,"bold"),style="Panel.TLabel").pack(side="left")
+        self.chain_count = ttk.Label(head,style="Dim.TLabel")
+        self.chain_count.pack(side="right")
+        self.effect_ids = sorted(self.modules, key=lambda k:(self.modules[k]["category"],title(k)))
+        add = ttk.Frame(mid,style="Panel.TFrame")
+        add.pack(fill="x",pady=(0,8))
+        self.kind = ttk.Combobox(add,values=[f"{title(k)}  ·  {self.modules[k]['category']}" for k in self.effect_ids],
                                  state="readonly")
         self.kind.current(0)
-        self.kind.pack(side="left", fill="x", expand=True)
-        ttk.Button(add, text="+ Add", command=self.add).pack(side="right", padx=(5,0))
+        self.kind.pack(side="left",fill="x",expand=True)
+        ttk.Button(add,text="+ Add effect",command=self.add).pack(side="right",padx=(7,0))
+        stack = ttk.Frame(mid,style="Panel.TFrame")
+        stack.pack(fill="both",expand=True)
+        self.tree = ttk.Treeview(stack,columns=("state","effect","time"),show="headings",selectmode="browse")
+        self.tree.heading("state",text="On")
+        self.tree.heading("effect",text="Effect")
+        self.tree.heading("time",text="PC ms")
+        self.tree.column("state",width=45,minwidth=38,stretch=False,anchor="center")
+        self.tree.column("effect",width=180,minwidth=100)
+        self.tree.column("time",width=72,minwidth=55,stretch=False,anchor="e")
+        self.tree.tag_configure("bypassed", foreground="#77808e")
+        self.tree.pack(side="left",fill="both",expand=True)
+        scroll = ttk.Scrollbar(stack,orient="vertical",command=self.tree.yview)
+        scroll.pack(side="right",fill="y")
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.bind("<<TreeviewSelect>>",self.select_node)
+        self.tree.bind("<ButtonPress-1>",self.drag_start)
+        self.tree.bind("<ButtonRelease-1>",self.drag_end)
+        self.tree.bind("<Delete>",lambda _:self.delete())
+        bar = ttk.Frame(mid,style="Panel.TFrame")
+        bar.pack(fill="x",pady=(9,0))
+        for label, fn in (("↑",lambda:self.move(-1)),("↓",lambda:self.move(1)),
+                          ("Duplicate",self.duplicate),("Bypass",self.bypass),("Delete",self.delete)):
+            ttk.Button(bar,text=label,command=fn,padding=(7,6)).pack(side="left",padx=(0,4))
+        ttk.Label(mid,text="Auto-trim → FX chain → peak limit",style="Dim.TLabel").pack(anchor="w",pady=(8,0))
 
-        ttk.Label(right, text="PARAMETERS").pack(anchor="w", pady=(0, 8))
-        self.inspector = ttk.Frame(right)
-        self.inspector.pack(fill="both", expand=True)
-        ttk.Separator(right).pack(fill="x", pady=10)
-        ttk.Label(right, text="TIMING / BUDGET").pack(anchor="w")
-        self.timing = ttk.Label(right, foreground=DIM, justify="left", wraplength=275)
-        self.timing.pack(anchor="w", pady=8)
-        bottom = ttk.Frame(r, padding=(14, 8))
-        bottom.pack(fill="x")
-        self.source_label = ttk.Label(bottom, text="No input WAV", foreground=DIM, width=28)
-        self.source_label.pack(side="left")
-        ttk.Button(bottom, text="Import WAV", command=self.import_wav).pack(side="left", padx=3)
-        ttk.Button(bottom, text="Audition", style="Accent.TButton", command=self.audition).pack(side="left", padx=3)
-        ttk.Button(bottom, text="Stop", command=self.stop).pack(side="left", padx=3)
-        self.export = ttk.Button(bottom, text="Export WAV", command=self.export_wav, state="disabled")
-        self.export.pack(side="left", padx=3)
-        self.status = ttk.Label(r, text="Offline editor · No ESP connected", padding=(14, 5), foreground=DIM)
-        self.status.pack(fill="x")
+        self.heading(right,"Parameters")
+        self.inspector = ttk.Frame(right,style="Panel.TFrame")
+        self.inspector.pack(fill="both",expand=True)
+        ttk.Separator(right).pack(fill="x",pady=8)
+        self.heading(right,"DSP budget")
+        self.timing = ttk.Label(right,style="Dim.TLabel",justify="left",wraplength=280)
+        self.timing.pack(anchor="w",pady=(0,4))
+
+        dock = ttk.Frame(r,style="Panel.TFrame",padding=(14,10))
+        dock.pack(fill="x",padx=16,pady=(0,8))
+        controls = ttk.Frame(dock,style="Panel.TFrame")
+        controls.pack(fill="x",pady=(0,7))
+        self.record_button = ttk.Button(controls,text="● Record",style="Accent.TButton",command=self.toggle_record)
+        self.record_button.pack(side="left",padx=(0,4))
+        ttk.Button(controls,text="Mic…",command=self.choose_mic).pack(side="left",padx=(0,8))
+        ttk.Button(controls,text="Import WAV",command=self.import_wav).pack(side="left",padx=(0,8))
+        self.source_label = ttk.Label(controls,text="No input",style="Dim.TLabel")
+        self.source_label.pack(side="left",fill="x",expand=True)
+        self.dry_button = ttk.Button(controls,text="▶ Pre-FX",command=lambda:self.audition("dry"))
+        self.dry_button.pack(side="left",padx=3)
+        self.wet_button = ttk.Button(controls,text="▶ Wet",style="Accent.TButton",command=lambda:self.audition("wet"))
+        self.wet_button.pack(side="left",padx=3)
+        ttk.Button(controls,text="■ Stop",command=self.stop).pack(side="left",padx=3)
+        self.export = ttk.Button(controls,text="Export WAV",command=self.export_wav,state="disabled")
+        self.export.pack(side="left",padx=(3,0))
+        self.waves = Waves(dock)
+        self.waves.pack(fill="x")
+        options = ttk.Frame(dock,style="Panel.TFrame")
+        options.pack(fill="x",pady=(3,0))
+        self.auto = tk.BooleanVar(value=True)
+        self.replay = tk.BooleanVar(value=False)
+        ttk.Checkbutton(options,text="Auto-render edits",variable=self.auto,command=self.auto_changed).pack(side="left")
+        ttk.Checkbutton(options,text="Replay after render",variable=self.replay).pack(side="left",padx=10)
+        ttk.Label(options,text="Space  Play / Stop  ·  Ctrl+Z  Undo",style="Dim.TLabel").pack(side="right")
+        self.status = ttk.Label(r,text="Offline · ESP not connected",padding=(16,2),foreground=DIM)
+        self.status.pack(fill="x",pady=(0,5))
+        r.bind("<Control-s>",lambda _: self.save())
+        r.bind("<Control-Shift-S>",lambda _: self.save_as())
+        r.bind("<Control-z>",lambda _: self.undo())
+        r.bind("<Control-y>",lambda _: self.redo())
+        r.bind("<space>",self.space)
+
+    def heading(self,parent,text):
+        ttk.Label(parent,text=text,font=(FONT,13,"bold"),style="Panel.TLabel").pack(anchor="w",pady=(0,10))
+
+    def status_text(self,text):
+        self.status.configure(text=text)
 
     def refresh(self):
-        selection = self.node_id
-        self.buttons.delete(0, "end")
+        self.refreshing = True
+        self.buttons.delete(0,"end")
         for b in self.bank["buttons"]:
-            self.buttons.insert("end", f"{b['id']+1:02d}   {b['name']}")
+            self.buttons.insert("end",f"  {b['id']+1:02d}   {b['name']}")
         self.buttons.selection_set(self.button_id)
-        self.name.delete(0, "end"); self.name.insert(0, self.button["name"])
-        self.rate.set(str(self.button["processingSampleRate"]))
-        self.file_label.configure(text=(self.bank_path.name if self.bank_path else "Untitled bank") + (" *" if self.dirty else ""))
+        self.name.delete(0,"end")
+        self.name.insert(0,self.button["name"])
+        self.rate.current(self.rates.index(self.button["processingSampleRate"]))
         self.tree.delete(*self.tree.get_children())
-        times = {n["index"]: n["elapsedMs"] for n in self.result["metrics"]["nodes"]} if self.result else {}
-        for i, node in enumerate(self.chain):
-            self.tree.insert("", "end", iid=str(i), values=(f"{i+1:02d}  {title(node['type'])}" +
-                ("  [bypass]" if node.get("bypass") else ""), f"{times[i]:.2f}" if i in times else "—"))
-        if selection is not None and selection < len(self.chain):
-            self.tree.selection_set(str(selection))
-            self.tree.focus(str(selection))
+        for i,node in enumerate(self.chain):
+            self.tree.insert("","end",iid=str(i),values=("○" if node.get("bypass") else "●",
+                f"{i+1:02d}   {title(node['type'])}","—"),tags=("bypassed",) if node.get("bypass") else ())
+        if self.node_id is not None and 0 <= self.node_id < len(self.chain):
+            self.tree.selection_set(str(self.node_id))
+            self.tree.see(str(self.node_id))
         else:
             self.node_id = None
+        self.refreshing = False
         self.show_inspector()
-        budget = self.bank.get("latencyBudgetMs", 1000)
-        message = f"ESP target: {budget:g} ms\nESP measured: not available"
-        if self.result:
-            m = self.result["metrics"]
-            message += (f"\n\nPC DSP: {m['timingMs']['dsp']:.2f} ms"
-                        f"\nPC render: {m['timingMs']['total']:.2f} ms"
-                        f"\nTrimmed: {m['trimmedSamples']/m['processingRate']:.2f} s"
-                        f"\nOutput: {m['outputSamples']/m['outputRate']:.2f} s")
-        self.timing.configure(text=message)
+        self.refresh_info()
+
+    def refresh_info(self):
+        self.file_label.configure(text=(self.bank_path.name if self.bank_path else "Untitled bank") +
+                                  ("  •" if self.dirty else ""))
+        self.undo_button.configure(state="normal" if self.history.past else "disabled")
+        self.redo_button.configure(state="normal" if self.history.future else "disabled")
+        self.chain_count.configure(text=f"{len(self.chain)} effects")
+        metrics = self.result["metrics"] if self.result else None
+        times = {n["index"]:n["elapsedMs"] for n in metrics["nodes"]} if metrics else {}
+        for i in range(len(self.chain)):
+            if self.tree.exists(str(i)):
+                self.tree.set(str(i),"time",f"{times[i]:.2f}" if i in times else "—")
+        text = f"ESP target    {self.bank.get('latencyBudgetMs',1000):g} ms\nESP measured    —"
+        if metrics:
+            text += (f"\nPC DSP    {metrics['timingMs']['dsp']:.2f} ms"
+                     f"\nPC full render    {metrics['timingMs']['total']:.2f} ms"
+                     f"\nTrimmed    {metrics['trimmedSamples']/metrics['processingRate']:.2f} s")
+        self.timing.configure(text=text)
+        self.waves.input = self.input_view
+        self.waves.output = ({"duration":metrics["outputSamples"]/metrics["outputRate"],
+                              "envelope":metrics["outputEnvelope"]} if metrics else None)
+        self.waves.draw()
+        self.export.configure(state="normal" if self.result else "disabled")
 
     def show_inspector(self):
+        previous = self.refreshing
+        self.refreshing = True
+        self.parameter_controls = {}
         for widget in self.inspector.winfo_children():
             widget.destroy()
+        self.refreshing = previous
         if self.node_id is None:
-            ttk.Label(self.inspector, text="Select or add an effect.", foreground=DIM).pack(anchor="w")
+            ttk.Label(self.inspector,text="Select an effect to edit it.",style="Dim.TLabel").pack(anchor="w")
             return
         node = self.chain[self.node_id]
-        ttk.Label(self.inspector, text=title(node["type"]), font=("Segoe UI", 15, "bold")).pack(anchor="w", pady=(0, 14))
-        self.entries = {}
-        for p in self.modules[node["type"]]["parameters"]:
+        ttk.Label(self.inspector,text=title(node["type"]),font=(FONT,18,"bold"),
+                  style="Panel.TLabel").pack(anchor="w")
+        module = self.modules[node["type"]]
+        ttk.Label(self.inspector,text=module["category"].title()+("  ·  Bypassed" if node.get("bypass") else ""),
+                  style="Dim.TLabel").pack(anchor="w",pady=(1,10))
+        if not module["parameters"]:
+            ttk.Label(self.inspector,text="No adjustable parameters.",style="Dim.TLabel").pack(anchor="w")
+        for p in module["parameters"]:
             key = p["id"]
-            lo, hi = model.bounds(p, self.button["processingSampleRate"])
-            ttk.Label(self.inspector, text=f"{key}  {p['unit']}").pack(anchor="w")
-            row = ttk.Frame(self.inspector)
-            row.pack(fill="x", pady=(2, 8))
-            val = tk.StringVar(value=f"{node[key]:.9g}")
-            entry = ttk.Entry(row, textvariable=val, width=12)
-            entry.pack(side="left")
-            entry.bind("<Return>", lambda _: self.apply_params())
-            ttk.Label(row, text=f"{lo:g} … {hi:g}", foreground=DIM).pack(side="left", padx=8)
-            self.entries[key] = val
-        if self.entries:
-            ttk.Button(self.inspector, text="Apply parameters", command=self.apply_params).pack(anchor="w", pady=8)
+            lo,hi = model.bounds(p,self.button["processingSampleRate"])
+            log = p["unit"] in ("Hz","ms") and lo>0 and hi/lo>20
+            frame = ttk.Frame(self.inspector,style="Panel.TFrame")
+            frame.pack(fill="x",pady=(0,11))
+            row = ttk.Frame(frame,style="Panel.TFrame")
+            row.pack(fill="x")
+            ttk.Label(row,text=LABELS.get(key,key),style="Panel.TLabel").pack(side="left")
+            ttk.Label(row,text=p["unit"],style="Dim.TLabel").pack(side="right",padx=(4,0))
+            value = tk.StringVar(value=fmt(node[key]))
+            entry = ttk.Entry(row,textvariable=value,width=9)
+            entry.pack(side="right")
+            entry.bind("<Return>",lambda _,k=key,v=value:self.commit_entry(k,v))
+            entry.bind("<FocusOut>",lambda _,k=key,v=value:self.commit_entry(k,v))
+            pos = tk.DoubleVar(value=model.slider_position(node[key],lo,hi,log))
+            slider = ttk.Scale(frame,from_=0,to=1,variable=pos,orient="horizontal")
+            slider.pack(fill="x",pady=(3,1))
+            self.parameter_controls[key] = (p,value,pos,lo,hi,log)
+            slider.configure(command=lambda x,k=key:self.slide(k,float(x)))
+            slider.bind("<ButtonPress-1>",lambda _:self.end_group(),add="+")
+            slider.bind("<ButtonRelease-1>",lambda _:self.end_group(),add="+")
+            limits = ttk.Frame(frame,style="Panel.TFrame")
+            limits.pack(fill="x")
+            ttk.Label(limits,text=fmt(lo),style="Dim.TLabel").pack(side="left")
+            ttk.Label(limits,text=fmt(hi),style="Dim.TLabel").pack(side="right")
+            ttk.Button(limits,text="Reset",padding=(4,0),
+                       command=lambda k=key:self.reset_param(k)).pack(side="right",padx=10)
 
-    def apply_params(self):
-        if self.node_id is None or not self.entries:
-            return True
-        candidate = copy.deepcopy(self.bank)
-        node = candidate["buttons"][self.button_id]["chain"][self.node_id]
-        try:
-            for key, var in self.entries.items():
-                node[key] = float(var.get())
-            candidate = model.validate(candidate, self.rates, self.modules)
-        except (ValueError, TypeError) as err:
-            messagebox.showerror("Parameter", str(err), parent=self.root)
+    def end_group(self):
+        self.edit_group = None
+
+    def snapshot(self,group=None):
+        now = time.monotonic()
+        if group is None or self.edit_group is None or self.edit_group[0]!=group or now-self.edit_group[1]>.6:
+            self.history.push(self.bank)
+        self.edit_group = (group,now) if group is not None else None
+
+    def set_parameter(self,key,value,group=None):
+        if self.refreshing or self.node_id is None or key not in self.parameter_controls:
             return False
-        if candidate != self.bank:
-            self.bank = candidate
-            self.changed()
+        p,var,pos,lo,hi,log = self.parameter_controls[key]
+        node = self.chain[self.node_id]
+        try:
+            model.number(value,lo,hi,key)
+            if node["type"]=="crop" and ((key=="start" and value>=node["end"]) or
+                                         (key=="end" and value<=node["start"])):
+                raise ValueError("Crop start must precede end")
+        except ValueError as err:
+            self.status_text(str(err))
+            var.set(fmt(node[key]))
+            pos.set(model.slider_position(node[key],lo,hi,log))
+            return False
+        if value != node[key]:
+            self.snapshot(group)
+            node[key]=value
+            self.invalidate()
+        var.set(fmt(node[key]))
+        pos.set(model.slider_position(node[key],lo,hi,log))
         return True
 
-    def select_button(self, _=None):
-        sel = self.buttons.curselection()
-        if sel and sel[0] != self.button_id:
-            self.button_id, self.node_id = sel[0], None
-            self.invalidate()
+    def slide(self,key,position):
+        if self.refreshing or key not in self.parameter_controls or self.node_id is None:
+            return
+        _,_,_,lo,hi,log = self.parameter_controls[key]
+        value = model.slider_value(position,lo,hi,log)
+        value = max(lo,min(hi,float(fmt(value))))
+        self.set_parameter(key,value,(self.button_id,self.node_id,key))
 
-    def select_node(self, _=None):
-        sel = self.tree.selection()
-        new = int(sel[0]) if sel else None
-        if new != self.node_id:
-            self.node_id = new
+    def commit_entry(self,key,expected=None):
+        if self.refreshing or key not in self.parameter_controls or self.node_id is None:
+            return
+        _,var,_,_,_,_ = self.parameter_controls[key]
+        if expected is not None and var is not expected:
+            return
+        if var.get()==fmt(self.chain[self.node_id][key]):
+            return
+        try:
+            value=float(var.get())
+        except ValueError:
+            self.status_text("Enter a numeric parameter value")
+            var.set(fmt(self.chain[self.node_id][key]))
+            return
+        self.set_parameter(key,value)
+
+    def reset_param(self,key):
+        p,_,_,lo,hi,_ = self.parameter_controls[key]
+        self.set_parameter(key,max(lo,min(hi,p["default"])))
+
+    def select_button(self,_=None):
+        if self.refreshing:
+            return
+        sel=self.buttons.curselection()
+        if sel and sel[0]!=self.button_id:
+            self.end_group()
+            self.button_id,self.node_id=sel[0],None
+            self.invalidate()
+            self.refresh()
+
+    def select_node(self,_=None):
+        if self.refreshing:
+            return
+        sel=self.tree.selection()
+        new=int(sel[0]) if sel else None
+        if new!=self.node_id:
+            self.end_group()
+            self.node_id=new
             self.show_inspector()
 
-    def rename(self, _=None):
-        name = self.name.get().strip()
-        if name and name != self.button["name"]:
-            self.button["name"] = name
-            self.changed()
-
-    def change_rate(self, _=None):
-        rate = int(self.rate.get())
-        candidate = copy.deepcopy(self.bank)
-        candidate["buttons"][self.button_id]["processingSampleRate"] = rate
-        try:
-            self.bank = model.validate(candidate, self.rates, self.modules)
-        except ValueError as err:
-            messagebox.showerror("Processing rate", f"Adjust affected parameters first.\n{err}", parent=self.root)
-            self.rate.set(str(self.button["processingSampleRate"]))
+    def rename(self,_=None):
+        if self.refreshing:
             return
-        self.changed()
+        name=self.name.get().strip()
+        if name and name!=self.button["name"]:
+            self.snapshot()
+            self.button["name"]=name
+            self.refresh()
 
-    def changed(self):
-        self.dirty = True
-        self.invalidate()
-
-    def invalidate(self):
-        self.stop()
-        self.result = None
-        for folder in Path(self.work.name).iterdir():
-            shutil.rmtree(folder, ignore_errors=True)
-        self.export.configure(state="disabled")
-        self.refresh()
+    def change_rate(self,_=None):
+        rate=self.rates[self.rate.current()]
+        candidate=copy.deepcopy(self.bank)
+        new=candidate["buttons"][self.button_id]
+        new["processingSampleRate"]=rate
+        # Sampling-rate reduction must not leave frequency parameters outside Nyquist.
+        clipped=0
+        for node in new["chain"]:
+            for p in self.modules[node["type"]]["parameters"]:
+                lo,hi=model.bounds(p,rate)
+                old=node[p["id"]]
+                node[p["id"]]=max(lo,min(hi,old))
+                clipped+=old!=node[p["id"]]
+        if candidate!=self.bank:
+            self.snapshot()
+            self.bank=model.validate(candidate,self.rates,self.modules)
+            self.invalidate()
+            self.refresh()
+            if clipped:
+                self.status_text(f"Adjusted {clipped} frequency parameter(s) to fit new rate · Undo available")
 
     def add(self):
-        if len(self.chain) >= model.MAX_NODES:
-            self.status.configure(text="Chain limit reached")
+        if len(self.chain)>=model.MAX_NODES:
             return
-        self.chain.append(model.new_node(self.effect_ids[self.kind.current()], self.modules,
-                                         self.button["processingSampleRate"]))
-        self.node_id = len(self.chain)-1
-        self.changed()
+        self.snapshot()
+        i=self.node_id+1 if self.node_id is not None else len(self.chain)
+        self.chain.insert(i,model.new_node(self.effect_ids[self.kind.current()],self.modules,
+                                          self.button["processingSampleRate"]))
+        self.node_id=i
+        self.chain_changed()
 
-    def move(self, delta):
-        if self.node_id is None or not 0 <= self.node_id + delta < len(self.chain):
+    def chain_changed(self):
+        self.invalidate()
+        self.refresh()
+
+    def move(self,delta):
+        if self.node_id is not None:
+            self.reorder(self.node_id,self.node_id+delta)
+
+    def reorder(self,start,end):
+        if start==end or not (0<=start<len(self.chain) and 0<=end<len(self.chain)):
             return
-        i = self.node_id; j = i + delta
-        self.chain[i], self.chain[j] = self.chain[j], self.chain[i]
-        self.node_id = j
-        self.changed()
+        self.snapshot()
+        self.chain.insert(end,self.chain.pop(start))
+        self.node_id=end
+        self.chain_changed()
+
+    def drag_start(self,event):
+        row=self.tree.identify_row(event.y)
+        self.drag_origin=(int(row),event.y) if row else None
+
+    def drag_end(self,event):
+        origin=self.drag_origin
+        self.drag_origin=None
+        row=self.tree.identify_row(event.y)
+        if origin and row and abs(event.y-origin[1])>9:
+            self.reorder(origin[0],int(row))
+            return "break"
 
     def duplicate(self):
-        if self.node_id is not None and len(self.chain) < model.MAX_NODES:
-            self.chain.insert(self.node_id+1, copy.deepcopy(self.chain[self.node_id]))
-            self.node_id += 1
-            self.changed()
+        if self.node_id is not None and len(self.chain)<model.MAX_NODES:
+            self.snapshot()
+            self.chain.insert(self.node_id+1,copy.deepcopy(self.chain[self.node_id]))
+            self.node_id+=1
+            self.chain_changed()
 
     def bypass(self):
         if self.node_id is not None:
-            node = self.chain[self.node_id]
-            node["bypass"] = not node.get("bypass", False)
-            self.changed()
+            self.snapshot()
+            node=self.chain[self.node_id]
+            node["bypass"]=not node.get("bypass",False)
+            self.chain_changed()
 
     def delete(self):
         if self.node_id is not None:
+            self.snapshot()
             self.chain.pop(self.node_id)
-            self.node_id = min(self.node_id, len(self.chain)-1) if self.chain else None
-            self.changed()
+            self.node_id=min(self.node_id,len(self.chain)-1) if self.chain else None
+            self.chain_changed()
+
+    def undo(self):
+        self.end_group()
+        bank=self.history.undo(self.bank)
+        if bank is not None:
+            self.bank=bank
+            self.node_id=None
+            self.chain_changed()
+
+    def redo(self):
+        self.end_group()
+        bank=self.history.redo(self.bank)
+        if bank is not None:
+            self.bank=bank
+            self.node_id=None
+            self.chain_changed()
+
+    def choose_mic(self):
+        if self.recorder is not None:
+            return
+        try:
+            devices=capture.input_devices()
+        except Exception as err:
+            messagebox.showerror("Microphone",f"Microphone unavailable. Install with:\npy -3 -m pip install -r windows/requirements.txt\n\n{err}",parent=self.root)
+            return
+        dialog=tk.Toplevel(self.root)
+        dialog.title("Input device")
+        dialog.configure(bg=PANEL)
+        dialog.transient(self.root)
+        ttk.Label(dialog,text="Microphone",padding=14).pack(anchor="w")
+        combo=ttk.Combobox(dialog,state="readonly",width=64,values=[s for _,s in devices])
+        combo.current(next((i for i,(d,_) in enumerate(devices) if d==self.device),0))
+        combo.pack(padx=14,pady=4)
+        def select():
+            self.device,self.device_name=devices[combo.current()]
+            self.status_text(f"Microphone: {self.device_name}")
+            dialog.destroy()
+        ttk.Button(dialog,text="Use microphone",command=select).pack(padx=14,pady=14,anchor="e")
+        dialog.grab_set()
+
+    def toggle_record(self):
+        if self.recorder is not None:
+            self.finish_record()
+            return
+        self.cancel_pending()
+        self.cancel_job()
+        self.stop_playback()
+        try:
+            self.recorder=capture.Recorder(self.device,float(self.bank.get("maxRecordingSeconds",8)))
+        except Exception as err:
+            messagebox.showerror("Record",f"Could not open microphone.\n{err}\n\nInstall optional audio support with:\npy -3 -m pip install -r windows/requirements.txt",parent=self.root)
+            return
+        self.record_started=time.monotonic()
+        self.record_button.configure(text="■ Finish recording")
+        self.status_text("Recording…")
+        self.root.after(70,self.poll_record)
+
+    def poll_record(self):
+        if self.recorder is None:
+            return
+        if (self.recorder.buffer.full or not self.recorder.stream.active or
+                time.monotonic()-self.record_started>self.bank.get("maxRecordingSeconds",8)+3):
+            self.finish_record()
+            return
+        self.status_text(f"Recording    {self.recorder.buffer.seconds:.1f} s")
+        self.root.after(70,self.poll_record)
+
+    def finish_record(self):
+        recorder=self.recorder
+        if recorder is None:
+            return
+        self.recorder=None
+        self.record_button.configure(text="● Record")
+        try:
+            recorder.close()
+            # Capture to a new file first: a failed take must not destroy the previous source.
+            new_path=self.capture_path.with_name("new-recording.wav")
+            recorder.buffer.write(new_path)
+            os.replace(new_path,self.capture_path)
+            self.set_source(self.capture_path,"Microphone recording")
+            if recorder.warning:
+                self.status_text(f"Captured with microphone warning: {recorder.warning}")
+        except Exception as err:
+            self.status_text(f"Recording failed: {err}")
 
     def import_wav(self):
-        path = filedialog.askopenfilename(parent=self.root, filetypes=[("WAV audio", "*.wav")])
+        if self.recorder is not None:
+            return
+        path=filedialog.askopenfilename(parent=self.root,filetypes=[("WAV audio","*.wav")])
         if path:
-            self.source = Path(path)
-            self.source_label.configure(text=self.source.name[:27])
-            self.invalidate()
+            self.set_source(Path(path),Path(path).name)
 
-    def audition(self):
-        if not self.source:
-            self.import_wav()
-            if not self.source:
-                return
-        if not self.apply_params():
-            return
+    def set_source(self,path,label):
+        self.source=path
+        self.input_view=None
+        self.source_label.configure(text=label[:34])
         self.invalidate()
-        self.sequence += 1
-        seq = self.sequence
-        folder = Path(self.work.name) / str(seq)
-        folder.mkdir()
-        output, metrics = folder/"audition.wav", folder/"metrics.json"
-        log = folder/"render.log"
-        cmd = model.render_command(self.renderer, self.bank, self.button_id, self.source,
-                                   output, metrics, trim=self.trim.get())
-        try:
-            with log.open("wb") as stream:
-                self.job = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT,
-                                            creationflags=model.CREATE_FLAGS)
-        except OSError as err:
-            self.status.configure(text=str(err))
-            return
-        self.status.configure(text="Rendering…")
-        self.root.after(30, lambda:self.poll(seq, output, metrics, log))
 
-    def poll(self, seq, output, metrics, log):
-        if seq != self.sequence or self.job is None:
-            return
-        rc = self.job.poll()
-        if rc is None:
-            self.root.after(30, lambda:self.poll(seq, output, metrics, log))
-            return
-        self.job = None
-        if rc:
-            self.status.configure(text=log.read_text(encoding="utf-8", errors="replace").strip()[-300:])
-            return
-        try:
-            self.result = {"path": output, "metrics": json.loads(metrics.read_text(encoding="utf-8"))}
-            self.refresh()
-            self.export.configure(state="normal")
-            if os.name == "nt":
-                import winsound
-                winsound.PlaySound(str(output), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-                self.status.configure(text="Audition rendered · Playing")
-            else:
-                self.status.configure(text="Audition rendered · Export WAV to listen")
-        except (OSError, ValueError, RuntimeError) as err:
-            self.status.configure(text=str(err))
+    def auto_changed(self):
+        if self.auto.get():
+            self.schedule()
+        else:
+            self.cancel_pending()
 
-    def stop(self):
-        self.sequence += 1
+    def cancel_pending(self):
+        if self.pending is not None:
+            self.root.after_cancel(self.pending)
+            self.pending=None
+
+    def cancel_job(self):
+        self.generation+=1
+        self.play_when_ready=None
         if self.job is not None:
             if self.job.poll() is None:
                 self.job.kill()
             self.job.wait()
-            self.job = None
-        if os.name == "nt":
+            self.job=None
+
+    def stop_playback(self):
+        if self.play_timer is not None:
+            self.root.after_cancel(self.play_timer)
+            self.play_timer=None
+        if os.name=="nt":
             import winsound
             try:
-                winsound.PlaySound(None, 0)
+                winsound.PlaySound(None,0)
             except RuntimeError:
                 pass
-        self.status.configure(text="Ready · Offline editor")
+        self.playing=False
+
+    def invalidate(self):
+        self.cancel_pending()
+        self.cancel_job()
+        self.stop_playback()
+        self.result=None
+        if self.input_view:
+            self.input_view=dict(self.input_view,trim=None)
+        for folder in self.render_root.iterdir():
+            shutil.rmtree(folder,ignore_errors=True)
+        self.refresh_info()
+        self.schedule()
+
+    def schedule(self):
+        self.cancel_pending()
+        if self.source and self.auto.get() and self.recorder is None:
+            self.status_text("Updating preview…")
+            self.pending=self.root.after(240,self.auto_render)
+
+    def auto_render(self):
+        self.pending=None
+        self.start_render("wet" if self.replay.get() else None)
+
+    def audition(self,mode):
+        if self.recorder is not None:
+            return
+        if not self.source:
+            self.import_wav()
+            if not self.source:
+                return
+        self.cancel_pending()
+        if self.result:
+            self.play(mode)
+        elif self.job is not None:
+            self.play_when_ready=mode
+        else:
+            self.start_render(mode)
+
+    def start_render(self,play_mode):
+        if not self.source or self.recorder is not None:
+            return
+        self.cancel_job()
+        self.stop_playback()
+        self.play_when_ready=play_mode
+        gen=self.generation
+        folder=self.render_root/str(gen)
+        folder.mkdir(exist_ok=True)
+        wet,dry,metrics,log=[folder/x for x in ("wet.wav","dry.wav","metrics.json","render.log")]
+        cmd=model.render_command(self.renderer,self.bank,self.button_id,self.source,wet,metrics,
+                                 trim=self.trim.get(),dry=dry)
+        try:
+            with log.open("wb") as stream:
+                self.job=subprocess.Popen(cmd,stdout=stream,stderr=subprocess.STDOUT,
+                                          creationflags=model.CREATE_FLAGS)
+        except OSError as err:
+            self.status_text(str(err))
+            return
+        self.status_text("Rendering preview…")
+        self.root.after(20,lambda:self.poll(gen,wet,dry,metrics,log))
+
+    def poll(self,gen,wet,dry,metrics,log):
+        if gen!=self.generation or self.job is None:
+            return
+        rc=self.job.poll()
+        if rc is None:
+            self.root.after(20,lambda:self.poll(gen,wet,dry,metrics,log))
+            return
+        self.job=None
+        if rc:
+            self.status_text(log.read_text(encoding="utf-8",errors="replace").strip()[-300:])
+            return
+        try:
+            m=json.loads(metrics.read_text(encoding="utf-8"))
+            self.result={"wet":wet,"dry":dry,"metrics":m}
+            self.input_view={"duration":m["sourceSamples"]/m["sourceRate"],"envelope":m["inputEnvelope"],
+                             "trim":(m["trimFirst"]/m["processingRate"],m["trimLast"]/m["processingRate"])}
+            self.refresh_info()
+            self.status_text("Preview ready · Pre-FX / Wet")
+            mode=self.play_when_ready
+            self.play_when_ready=None
+            if mode:
+                self.play(mode)
+        except (OSError,ValueError,KeyError) as err:
+            self.result=None
+            self.status_text(f"Invalid preview output: {err}")
+
+    def play(self,mode):
+        self.stop_playback()
+        if not self.result:
+            return
+        m=self.result["metrics"]
+        n=m["drySamples"] if mode=="dry" else m["outputSamples"]
+        if not n:
+            self.status_text("No audio remains after trimming")
+            return
+        if os.name!="nt":
+            self.status_text("Preview ready · Export WAV to listen on this platform")
+            return
+        try:
+            import winsound
+            winsound.PlaySound(str(self.result[mode]),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_NODEFAULT)
+            self.playing=True
+            self.status_text("Playing pre-effect audio" if mode=="dry" else "Playing wet audio")
+            self.play_timer=self.root.after(max(1,round(n/m["outputRate"]*1000)),self.play_finished)
+        except (RuntimeError,OSError) as err:
+            self.status_text(f"Playback failed: {err}")
+
+    def play_finished(self):
+        self.play_timer=None
+        self.playing=False
+        self.status_text("Preview ready")
+
+    def space(self,event):
+        if isinstance(event.widget,(ttk.Entry,tk.Entry,ttk.Combobox,ttk.Button,ttk.Checkbutton)):
+            return
+        if self.playing or self.job is not None:
+            self.stop()
+        else:
+            self.audition("wet")
+        return "break"
+
+    def stop(self):
+        if self.recorder is not None:
+            self.finish_record()
+            return
+        self.cancel_pending()
+        self.cancel_job()
+        self.stop_playback()
+        self.status_text("Stopped")
 
     def export_wav(self):
         if not self.result:
             return
-        path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".wav",
-                                            filetypes=[("WAV audio", "*.wav")])
+        path=filedialog.asksaveasfilename(parent=self.root,defaultextension=".wav",
+                                         filetypes=[("WAV audio","*.wav")])
         if path:
             try:
-                shutil.copyfile(self.result["path"], path)
-                self.status.configure(text=f"Exported {Path(path).name}")
+                if self.source and (Path(path).resolve()==self.source.resolve() or
+                    (Path(path).exists() and os.path.samefile(path,self.source))):
+                    raise OSError("Choose a different destination from the source WAV")
+                shutil.copyfile(self.result["wet"],path)
+                self.status_text(f"Exported {Path(path).name}")
             except OSError as err:
-                messagebox.showerror("Export", str(err), parent=self.root)
+                messagebox.showerror("Export",str(err),parent=self.root)
 
     def confirm_discard(self):
-        return not self.dirty or messagebox.askyesno("Unsaved bank", "Discard unsaved changes?", parent=self.root)
+        return not self.dirty or messagebox.askyesno("Unsaved bank","Discard unsaved changes?",parent=self.root)
 
     def open_bank(self):
-        if not self.confirm_discard():
+        if self.recorder is not None or not self.confirm_discard():
             return
-        path = filedialog.askopenfilename(parent=self.root, filetypes=[("Preset bank", "*.json")])
+        path=filedialog.askopenfilename(parent=self.root,filetypes=[("Preset bank","*.json")])
         if not path:
             return
         try:
-            bank = model.read_bank(path, self.rates, self.modules)
-        except (OSError, ValueError, TypeError) as err:
-            messagebox.showerror("Open bank", str(err), parent=self.root)
+            bank=model.read_bank(path,self.rates,self.modules)
+        except (OSError,ValueError,TypeError) as err:
+            messagebox.showerror("Open bank",str(err),parent=self.root)
             return
-        self.bank, self.bank_path, self.dirty = bank, Path(path), False
-        self.button_id, self.node_id = 0, None
-        self.invalidate()
+        self.bank,self.saved,self.bank_path=bank,copy.deepcopy(bank),Path(path)
+        self.history=model.History()
+        self.end_group()
+        self.button_id,self.node_id=0,None
+        self.chain_changed()
 
     def save(self):
         if self.bank_path is None:
             return self.save_as()
         self.write_bank(self.bank_path)
 
-    def write_bank(self, path):
-        if not self.apply_params():
-            return
+    def write_bank(self,path):
+        # Ctrl+S can run while a numeric field still holds keyboard focus.
+        for key in list(self.parameter_controls):
+            self.commit_entry(key)
+        self.rename()
         try:
-            model.save_bank(path, self.bank, self.rates, self.modules)
-        except (OSError, ValueError) as err:
-            messagebox.showerror("Save bank", str(err), parent=self.root)
+            model.save_bank(path,self.bank,self.rates,self.modules)
+        except (OSError,ValueError) as err:
+            messagebox.showerror("Save bank",str(err),parent=self.root)
             return
-        self.bank_path = Path(path)
-        self.dirty = False
-        self.refresh()
+        self.bank_path=Path(path)
+        self.saved=copy.deepcopy(self.bank)
+        self.refresh_info()
+        self.status_text("Preset bank saved")
 
     def save_as(self):
-        path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".json",
-                                          filetypes=[("Preset bank", "*.json")])
+        path=filedialog.asksaveasfilename(parent=self.root,defaultextension=".json",
+                                          filetypes=[("Preset bank","*.json")])
         if path:
             self.write_bank(path)
 
     def close(self):
-        if self.confirm_discard():
-            self.stop()
-            self.work.cleanup()
-            self.root.destroy()
-
-
-def rates_as_text(rates):
-    return [str(rate) for rate in rates]
+        if not self.confirm_discard():
+            return
+        if self.recorder is not None:
+            try:
+                self.recorder.close()
+            except Exception:
+                pass
+            self.recorder=None
+        self.cancel_pending()
+        self.cancel_job()
+        self.stop_playback()
+        self.work.cleanup()
+        self.root.destroy()
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--renderer", default=model.find_renderer())
-    args = parser.parse_args()
-    root = tk.Tk()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--renderer",default=model.find_renderer())
+    args=parser.parse_args()
+    root=tk.Tk()
     root.withdraw()
-    renderer = args.renderer
-    if not renderer:
-        renderer = filedialog.askopenfilename(title="Locate slave-beast-render.exe", parent=root)
+    renderer=args.renderer or filedialog.askopenfilename(title="Locate slave-beast-render.exe",parent=root)
     if not renderer:
         root.destroy()
         return
     try:
-        rates, modules = model.catalog(renderer)
-        Editor(root, renderer, rates, modules)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
-        messagebox.showerror("SLAVE BEAST", str(err), parent=root)
+        rates,modules=model.catalog(renderer,require_preview=True)
+        Editor(root,renderer,rates,modules)
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError) as err:
+        messagebox.showerror("SLAVE BEAST",str(err),parent=root)
         root.destroy()
         return
     root.deiconify()
     root.mainloop()
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     main()

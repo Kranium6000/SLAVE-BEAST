@@ -22,9 +22,11 @@ def find_renderer():
     return shutil.which(name)
 
 
-def catalog(renderer):
+def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
+    if require_preview and not data.get("preview"):
+        raise ValueError("Rebuild slave-beast-render: editor 0.5 requires the preview-enabled renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 
@@ -34,7 +36,7 @@ def bounds(parameter, rate):
 
 def number(value, low, high, label):
     if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or not low <= value <= high):
+            or not low <= value <= high or not math.isfinite(value)):
         raise ValueError(f"{label}: expected {low:g}–{high:g}")
     return value
 
@@ -103,11 +105,13 @@ def save_bank(path, bank, rates, modules):
             temp.unlink(missing_ok=True)
 
 
-def render_command(renderer, bank, button_id, source, output, metrics, *, trim=True):
+def render_command(renderer, bank, button_id, source, output, metrics, *, trim=True, dry=None):
     button = bank["buttons"][button_id]
     cmd = [renderer, str(source), str(output), "--rate", str(button["processingSampleRate"]),
            "--output-rate", "48000", "--max-input", str(bank.get("maxRecordingSeconds", 8)),
            "--max-output", str(bank.get("maxOutputSeconds", 16)), "--metrics", str(metrics)]
+    if dry is not None:
+        cmd.extend(["--dry", str(dry)])
     if not trim:
         cmd.append("--no-trim")
     for node in button["chain"]:
@@ -115,3 +119,45 @@ def render_command(renderer, bank, button_id, source, output, metrics, *, trim=T
         params = [f"{k}={v}" for k, v in node.items() if k not in ("type", "bypass")]
         cmd.extend(["--fx", spec + (":" + ",".join(params) if params else "")])
     return cmd
+
+
+def slider_position(value, lo, hi, logarithmic=False):
+    """Value to normalized slider position; logarithmic on positive ranges."""
+    if lo == hi:
+        return 0.0
+    value = max(lo, min(hi, value))
+    if logarithmic and lo > 0:
+        return math.log(value / lo) / math.log(hi / lo)
+    return (value - lo) / (hi - lo)
+
+
+def slider_value(position, lo, hi, logarithmic=False):
+    position = max(0.0, min(1.0, position))
+    if logarithmic and lo > 0:
+        return lo * math.exp(position * math.log(hi / lo))
+    return lo + position * (hi - lo)
+
+
+class History:
+    """Bounded bank snapshots; slider changes can be grouped by the caller."""
+    def __init__(self, maximum=80):
+        self.maximum = maximum
+        self.past = []
+        self.future = []
+
+    def push(self, bank):
+        self.past.append(copy.deepcopy(bank))
+        self.past = self.past[-self.maximum:]
+        self.future.clear()
+
+    def undo(self, bank):
+        if not self.past:
+            return None
+        self.future.append(copy.deepcopy(bank))
+        return self.past.pop()
+
+    def redo(self, bank):
+        if not self.future:
+            return None
+        self.past.append(copy.deepcopy(bank))
+        return self.future.pop()

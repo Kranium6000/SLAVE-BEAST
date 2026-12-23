@@ -11,13 +11,27 @@ import json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "windows"))
 import model
+import capture
 
 renderer = str(Path(sys.argv[1]).resolve())
-rates, modules = model.catalog(renderer)
+rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
 assert len(bank["buttons"]) == 6 and len(modules) == 12
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
+for log in (True, False):
+    for pos in (0, .1, .5, .99, 1):
+        value = model.slider_value(pos, 20, 20000, log)
+        assert abs(model.slider_position(value, 20, 20000, log)-pos)<1e-8
+history=model.History(maximum=2)
+history.push(bank)
+changed=copy.deepcopy(bank)
+changed["buttons"][0]["name"]="Edited"
+assert history.undo(changed)==bank
+assert history.redo(bank)==changed
+for _ in range(5): history.push(bank)
+assert len(history.past)==2
+
 
 def rejects(edit):
     b = copy.deepcopy(bank)
@@ -37,6 +51,14 @@ rejects(lambda b: b["buttons"][0].update(chain=[{"type":"reverse"}]*65))
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"echo", "typo":1}]))
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
+    captured=capture.CaptureBuffer(48000,.01)
+    captured.append(b"\x01\x00"*100)
+    captured.append(b"\x02\x00"*1000)
+    assert captured.full and abs(captured.seconds-.01)<1e-9
+    captured.write(folder/"capture.wav")
+    with wave.open(str(folder/"capture.wav"),"rb") as recorded:
+        assert recorded.getnframes()==480 and recorded.getframerate()==48000
+        assert recorded.readframes(1)==b"\x01\x00"
     path = folder / "bank.json"
     bank["buttons"][0]["name"] = "Prøve"
     bank["buttons"][0]["chain"] = [{"type":"gain", "gain":.5}, {"type":"reverse", "bypass":True}]
@@ -50,12 +72,14 @@ with tempfile.TemporaryDirectory() as tmp:
         w.writeframes(b"".join(struct.pack("<h", int(3000*math.sin(2*math.pi*220*i/24000))) for i in range(12000)))
     for i in range(6):
         out, metrics = folder/f"{i}.wav", folder/f"{i}.json"
-        cmd = model.render_command(renderer, bank, i, source, out, metrics, trim=False)
+        dry = folder/f"{i}-dry.wav"
+        cmd = model.render_command(renderer, bank, i, source, out, metrics, trim=False, dry=dry)
         subprocess.run(cmd, check=True, capture_output=True)
         m = json.loads(metrics.read_text())
         assert m["platform"] == "host" and m["deviceBenchmark"] is False
         assert m["processingRate"] == bank["buttons"][i]["processingSampleRate"]
-        assert m["outputSamples"] > 0 and out.is_file()
+        assert m["outputSamples"] > 0 and out.is_file() and dry.is_file()
+        assert m["drySamples"] > 0 and m["inputEnvelope"] and m["outputEnvelope"]
         assert m["timingMs"]["total"] >= 0
         for n in m["nodes"]:
             assert {"index","elapsedMs"} <= n.keys()

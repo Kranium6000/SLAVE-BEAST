@@ -2,7 +2,7 @@
 ## Design target
 Native Windows application, deliberately small. A dark, utilitarian interface
 with six physical buttons represented in a vertical list, an ordered signal
-chain, parameter inspector, audition controls and device status. The 0.4 prototype uses Python/Tkinter with the native C++ renderer as a
+chain, parameter inspector, audition controls and device status. The prototype uses Python/Tkinter with the native C++ renderer as a
 subprocess. A packaged Windows front end can be revisited after testing. First version serial chains
 only; parallel routing can follow.
 
@@ -19,18 +19,20 @@ only; parallel routing can follow.
   DSP budget: estimate --  | device actual -- | 1000 ms target
 ```
 
-## Implemented offline in 0.4
+## Implemented offline in 0.5
 - Six-button bank, name and rate, ordered effects, numeric parameters, add/copy/
-  bypass/move/delete, native metadata-driven ranges.
-- Import WAV, optional trim, audition/stop, export WAV, JSON bank open/save.
+  bypass/move/delete, drag-reorder, native metadata-driven ranges, live sliders,
+  precise numeric values, parameter reset and undo/redo.
+- Record via optional sounddevice, import WAV, optional trim, dry/wet audition,
+  shared-axis source/output envelopes, auto-render, optional replay, export WAV,
+  JSON bank open/save.
 - Actual PC render and node timings, target budget with ESP measurements absent.
 - Model and renderer integration tested on host; interactive Windows test pending.
 
 ## Remaining must-have
 - USB COM-port discovery, reconnect, firmware/protocol version.
 - Read button mapping and chain from device; edit offline.
-- Drag reorder effects (move buttons already available).
-- Direct microphone recording / repeat audition workflow.
+- Test interactive Windows workflow on actual microphone/output hardware.
 - Explicit Write to device; validate, apply atomically, read back.
 - Device-safe fallback preset on corrupt/incompatible data.
 - Global maximum digital output setting, adult-only control.

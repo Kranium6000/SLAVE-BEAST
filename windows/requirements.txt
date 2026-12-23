@@ -1,0 +1,2 @@
+# Optional for microphone recording. WAV import/rendering only uses stdlib.
+sounddevice>=0.5,<0.6
