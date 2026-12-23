@@ -22,6 +22,9 @@ struct Hooks {
     uint64_t (*clockUs)(void*) = nullptr;
     void (*nodeComplete)(void*, const NodeMetrics&) = nullptr;
 };
+// One shared decay window is appended at the first active tail-generating node.
+struct TailConfig { float durationMs = 1000.f; float fadeMs = 100.f; };
+struct TailResult { std::size_t requestedSamples = 0, paddedSamples = 0, fadeSamples = 0; };
 struct TrimConfig {
     float minRms = 0.001f; // linear amplitude, -60 dBFS
     float noiseMultiplier = 3.0f;
@@ -40,7 +43,7 @@ const Descriptor* descriptors(std::size_t& count) noexcept;
 const char* name(Kind k) noexcept;
 // Preflights all lengths/parameters before modifying data. On cancellation/error
 // during processing, output is invalid and must not be played. Caller retains dry PCM.
-Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count, const Hooks& hooks = {}) noexcept;
+Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count, const Hooks& hooks = {}, const TailConfig& tail = {}, TailResult* tailResult = nullptr) noexcept;
 Status trim(Buffer& audio, const TrimConfig& config, TrimResult& result, const Hooks& hooks = {}) noexcept;
 // Explicit separate input/output buffers; caller owns the kernel workspace.
 // Import sources may be 8–192 kHz; target must be a supported engine rate,

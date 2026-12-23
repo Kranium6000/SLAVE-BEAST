@@ -96,6 +96,23 @@ def main():
         assert "different files" in invoke(wav,d/"collision.wav","--dry",wav,"--overwrite",ok=False)
         assert "Dry output exists" in invoke(wav,d/"collision.wav","--dry",dry,ok=False)
         assert not (d/"collision.wav").exists()
+        # Tail is real delayed signal, not silence padding, and fades to zero.
+        tail_src=d/"tail-source.wav"
+        riff(tail_src,24000,1,16,[struct.pack("<h",8000)]*2400)
+        tail_wet=d/"tail-wet.wav";tail_dry=d/"tail-dry.wav"
+        tail=invoke(tail_src,tail_wet,"--no-trim","--rate",24000,"--output-rate",24000,
+                    "--dry",tail_dry,"--fx","echo:delayMs=100,feedback=0.85")
+        assert tail["tailRequestedSamples"]==tail["tailSamples"]==24000
+        assert tail["tailFadeSamples"]==2400 and tail["outputSamples"]==26400 and tail["drySamples"]==2400
+        _, tail_pcm=read_output(tail_wet)
+        assert tail_pcm[2400]>3000 and tail_pcm[-1]==0 and max(abs(x) for x in tail_pcm[-2400:])>100
+        no_tail=invoke(tail_src,d/"no-tail.wav","--no-trim","--rate",24000,"--output-rate",24000,
+                       "--tail-ms",0,"--fx","echo:delayMs=100,feedback=0.85")
+        assert no_tail["outputSamples"]==2400 and no_tail["tailSamples"]==0
+        clipped=invoke(tail_src,d/"short-tail.wav","--no-trim","--rate",24000,"--output-rate",24000,
+                       "--max-output",.2,"--fx","echo:delayMs=100,feedback=0.85")
+        assert clipped["tailSamples"]==2400 and clipped["outputSamples"]==4800
+        assert "invalid parameter" in invoke(tail_src,d/"bad-tail.wav","--tail-ms",-1,ok=False)
         # Realistic 96 kHz float32 and 24-bit extensible, plus common PCM variants.
         for bits, floating, ext, sr in [(8,False,False,8000),(16,False,False,16000),(24,False,True,44100),
                                          (32,False,False,48000),(32,True,True,96000),(32,True,False,192000)]:

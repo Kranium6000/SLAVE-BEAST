@@ -25,8 +25,8 @@ def find_renderer():
 def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
-    if require_preview and not data.get("preview"):
-        raise ValueError("Rebuild slave-beast-render: editor 0.5 requires the preview-enabled renderer.")
+    if require_preview and not (data.get("preview") and data.get("effectTail")):
+        raise ValueError("Rebuild slave-beast-render: editor 0.5.1 requires the effect-tail renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 

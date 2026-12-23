@@ -30,7 +30,7 @@ serialization and Windows implementation are still pending.
 | gain | gain | linear gain |
 | reverse | — | reverse take |
 | ring | frequencyHz, mix | sine ring modulation |
-| echo | delayMs, feedback | feedback echo inside existing duration; no appended tail yet |
+| echo | delayMs, feedback | feedback echo with bounded shared decay window |
 | rate | ratio | linear varispeed |
 | crop | start, end | normalized [0,1] range, rounding out to samples |
 | lowpass | frequencyHz | one-pole lowpass |
@@ -53,6 +53,24 @@ amplitude heuristic, not a speech detector or full noise reduction; constant
 background noise above threshold may be kept. Actual mic recordings will
 determine defaults. Result exposes first/last indices, threshold, silence flag.
 Defaults are provisional.
+
+## Effect tail (0.5.1)
+A single 1000 ms window of zeros is appended immediately before the first
+enabled, nonzero-feedback echo, **after** input auto-trim. The echo feeds into
+that window, and later nodes process it normally; subsequent reverse, crop or
+varispeed may intentionally alter its shape/duration. Multiple echoes share
+the window instead of adding a second each. A dry, bypassed, zero-feedback or
+empty chain has no added tail. The final 100 ms (or available shorter tail)
+is linearly faded to zero. Tail length and fade are independently configurable
+via TailConfig and render CLI flags. Reverb is not implemented yet; use the
+same tail scheduling policy when adding it.
+
+Only preallocated audio/scratch capacity is used. Preflight validates the
+dry-length chain first, then fits the optional tail across all subsequent
+nodes; the tail can be shortened or omitted to fit capacity. A chain that
+would overflow without a tail still fails. TailResult reports requested,
+inserted and faded samples; it is not an estimate of reverb decay time.
+No ESP timing measurements yet.
 
 ## Execution and safety contract
 - process() preflights IDs, parameter bounds, chain length, scratch overlap and

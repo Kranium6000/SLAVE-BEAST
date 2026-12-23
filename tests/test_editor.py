@@ -80,6 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert m["processingRate"] == bank["buttons"][i]["processingSampleRate"]
         assert m["outputSamples"] > 0 and out.is_file() and dry.is_file()
         assert m["drySamples"] > 0 and m["inputEnvelope"] and m["outputEnvelope"]
+        assert m["tailSamples"] == (m["processingRate"] if i in (1,4,5) else 0)
         assert m["timingMs"]["total"] >= 0
         for n in m["nodes"]:
             assert {"index","elapsedMs"} <= n.keys()

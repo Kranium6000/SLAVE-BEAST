@@ -11,7 +11,7 @@ constexpr Descriptor registry[] = {
     {Kind::Gain,"gain","utility",1,1,{{"gain","linear",0,4,1,false},unused,unused},false,false},
     {Kind::Reverse,"reverse","sample",1,0,{unused,unused,unused},false,true},
     {Kind::Ring,"ring","modulation",1,2,{{"frequencyHz","Hz",0,12000,75,true},{"mix","ratio",0,1,1,false},unused},false,false},
-    {Kind::Echo,"echo","delay",1,2,{{"delayMs","ms",1,2000,240,false},{"feedback","ratio",-0.85f,0.85f,0.4f,false},unused},false,false},
+    {Kind::Echo,"echo","delay",2,2,{{"delayMs","ms",1,2000,240,false},{"feedback","ratio",-0.85f,0.85f,0.4f,false},unused},true,false},
     {Kind::Rate,"rate","pitch",1,1,{{"ratio","x",0.5f,2,1,false},unused,unused},true,true},
     {Kind::Crop,"crop","sample",1,2,{{"start","ratio",0,1,0,false},{"end","ratio",0,1,1,false},unused},true,true},
     {Kind::Lowpass,"lowpass","filter",1,1,{{"frequencyHz","Hz",20,20000,2000,true},unused,unused},false,false},
@@ -145,9 +145,16 @@ void peak_limit(Buffer x,float ceiling) noexcept {
     const float g=peak>ceiling?ceiling/peak:1.f;
     for(std::size_t i=0;i<x.count;++i) x.data[i]*=g;
 }
-Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Hooks& h) noexcept {
-    if(!valid(x)||(count&&!chain)||count>max_chain_nodes) return Status::Invalid;
-    std::size_t n=x.count;
+Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Hooks& h,
+               const TailConfig& tail,TailResult* result) noexcept {
+    if(result)*result={};
+    if(!valid(x)||(count&&!chain)||count>max_chain_nodes||
+       !std::isfinite(tail.durationMs)||tail.durationMs<0||tail.durationMs>10000||
+       !std::isfinite(tail.fadeMs)||tail.fadeMs<0||tail.fadeMs>10000) return Status::Invalid;
+    // Keep a single decay window, so multiple echo nodes do not accumulate silence.
+    // Append immediately before the first active feedback echo. Nodes later in the
+    // chain deliberately see/process that window (including crop/reverse/varispeed).
+    std::size_t tailNode=count;
     for(std::size_t j=0;j<count;++j){
         if(cancelled(h)) return Status::Cancelled;
         const auto e=chain[j]; const auto* d=descriptor(e.kind);
@@ -159,25 +166,79 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             const float maximum=p.nyquistBound?std::min(p.maximum,x.rate*0.49f):p.maximum;
             if(!std::isfinite(v)||v<p.minimum||v>maximum) return Status::Invalid;
         }
-        if(e.kind==Kind::Crop){if(e.a>=e.b) return Status::Invalid; n=crop_last(n,e.b)-crop_first(n,e.a);}
-        if(e.kind==Kind::Rate&&e.a!=1){
-            if(!valid(s)||s.rate!=x.rate||overlap(s,x)) return Status::Invalid;
-            if(n>s.capacity) return Status::CapacityExceeded;
-            n=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
-            if(n>x.capacity) return Status::CapacityExceeded;
+        if(e.kind==Kind::Crop&&e.a>=e.b) return Status::Invalid;
+        if(e.kind==Kind::Rate&&e.a!=1&&(!valid(s)||s.rate!=x.rate||overlap(s,x))) return Status::Invalid;
+        if(tailNode==count&&e.kind==Kind::Echo&&e.b!=0) tailNode=j;
+    }
+    const auto plan=[&](std::size_t extra) noexcept {
+        std::size_t n=x.count;
+        for(std::size_t j=0;j<count;++j){
+            if(cancelled(h)) return Status::Cancelled;
+            const auto e=chain[j];
+            if(e.bypass) continue;
+            if(j==tailNode&&n){
+                if(extra>x.capacity-n) return Status::CapacityExceeded;
+                n+=extra;
+            }
+            if(e.kind==Kind::Crop) n=crop_last(n,e.b)-crop_first(n,e.a);
+            if(e.kind==Kind::Rate&&e.a!=1){
+                if(n>s.capacity) return Status::CapacityExceeded;
+                n=static_cast<std::size_t>(std::ceil(static_cast<double>(n)/e.a));
+                if(n>x.capacity) return Status::CapacityExceeded;
+            }
+        }
+        return Status::Ok;
+    };
+    // A chain that already exceeds capacity remains invalid. An optional tail
+    // must not make an otherwise valid dry-length chain fail.
+    auto rc=plan(0); if(rc!=Status::Ok) return rc;
+    const auto requested=tailNode<count&&x.count?samples_ms(tail.durationMs,x.rate):0;
+    std::size_t padded=requested;
+    if(padded){
+        rc=plan(padded);
+        if(rc==Status::Cancelled) return rc;
+        if(rc!=Status::Ok){
+            // Search a bounded, previously validated fit. Rounding in crop can
+            // make the exact optimum differ by a sample, but every chosen fit
+            // has been preflighted and cannot overflow either buffer.
+            std::size_t lo=0,hi=padded;
+            while(hi-lo>1){
+                const auto mid=lo+(hi-lo)/2;
+                rc=plan(mid);
+                if(rc==Status::Cancelled) return rc;
+                if(rc==Status::Ok) lo=mid; else hi=mid;
+            }
+            padded=lo;
         }
     }
-    auto rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
+    rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
+    std::size_t applied=0;
     for(std::size_t j=0;j<count;++j){
         if(cancelled(h)) return Status::Cancelled;
         if(chain[j].bypass) continue;
         const auto before=x.count; const auto start=h.clockUs?h.clockUs(h.user):0;
+        if(j==tailNode&&padded&&x.count){
+            for(std::size_t i=0;i<padded;++i){
+                if(checkpoint(h,i)) return Status::Cancelled;
+                x.data[x.count+i]=0;
+            }
+            x.count+=padded; applied=padded;
+        }
         rc=apply(x,s,chain[j],h);
         if(rc==Status::Ok) rc=check_finite(x,h);
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
         if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc});
         if(rc!=Status::Ok) return rc;
     }
+    // Fade the last part of the rendered take, bounded by inserted duration.
+    // Later sample-edit nodes can rearrange or change the tail itself.
+    const auto fade=std::min({applied,x.count,samples_ms(tail.fadeMs,x.rate)});
+    for(std::size_t i=0;i<fade;++i){
+        if(checkpoint(h,i)) return Status::Cancelled;
+        const float gain=fade>1?static_cast<float>(i)/(fade-1):0.f;
+        x.data[x.count-1-i]*=gain;
+    }
+    if(result)*result={requested,applied,fade};
     return Status::Ok;
 }
 Status trim(Buffer& x,const TrimConfig& c,TrimResult& result,const Hooks& h) noexcept {

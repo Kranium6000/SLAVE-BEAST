@@ -102,3 +102,17 @@ work is excluded from DSP timing but included in total host render time.
 The `--list-json` catalog advertises `preview: true` so incompatible renderers
 can be rejected at editor startup. Dry and wet are peak-limited independently;
 these files are not loudness-matched.
+
+## Effect tail (0.5.1)
+
+Active feedback echoes now extend the prepared take with a single shared
+1000 ms decay window, including a 100 ms fade at the end of the rendered
+buffer. The first active echo adds the window; downstream sample operations
+can intentionally change its length or position. The engine may shorten it
+to fit actual buffer capacities. Dry previews remain the original prepared
+take (without the tail).
+
+Set `--tail-ms N` (0 disables) and `--tail-fade-ms N` for direct CLI audition.
+Metrics report `tailRequestedSamples`, `tailSamples` and `tailFadeSamples` at
+processing rate. Catalog capability `effectTail: true` distinguishes the new
+renderer.

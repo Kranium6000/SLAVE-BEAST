@@ -2,7 +2,7 @@
 
 <img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
 
-**Chain Editor 0.5** — development snapshot, 2026-12-23.
+**Chain Editor 0.5.1** — development snapshot, 2026-12-23.
 
 ## Objective
 A standalone toy: press and hold any of six physical buttons, record mono audio,
@@ -17,7 +17,7 @@ design must be verified before wiring. Battery regulator not yet ordered.
 
 ## Project layout
 - dsp: allocation-free, rate-aware C++ DSP core with 12 effect descriptors,
-  automatic trim, band-limited sample-rate conversion, PCM16 conversion,
+  automatic trim, bounded one-second effect tails with final fade, band-limited sample-rate conversion, PCM16 conversion,
   cancellation and per-node timing hooks. See [DSP Core 0.2](docs/DSP_CORE.md).
 - desktop: native command-line WAV audition renderer, including JSON module catalog and host timing. See [Desktop Audition](docs/DESKTOP_AUDITION.md).
 - tools: preset bank adapter for the native renderer.
@@ -40,7 +40,7 @@ Build with a C++17 compiler (or CMake): see [Desktop Audition](docs/DESKTOP_AUDI
 ## Graphical chain editor
 
 Build the renderer, then run `windows/launch_editor.cmd` with Python 3.10+
-(including Tkinter). Optional microphone dependency: `py -3 -m pip install -r windows/requirements.txt`. Rebuild the native renderer for 0.5. See [Editor setup](windows/README.md). The editor is an
+(including Tkinter). Optional microphone dependency: `py -3 -m pip install -r windows/requirements.txt`. Rebuild the native renderer for 0.5.1. See [Editor setup](windows/README.md). The editor is an
 offline prototype; native Windows GUI and playback are not yet tested.
 
 ## Windows development setup

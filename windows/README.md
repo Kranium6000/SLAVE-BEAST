@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.5
+# SLAVE BEAST — Chain Editor 0.5.1
 
 Offline Windows editor. No ESP required.
 
@@ -12,7 +12,7 @@ py -3 -m pip install -r windows\requirements.txt
 ```
 
 WAV import and rendering work without that dependency. Build or **rebuild** the
-native renderer (version 0.5 required) in a Visual Studio Developer Command Prompt:
+native renderer (version 0.5.1 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
@@ -46,6 +46,11 @@ compiled executable. An old renderer is rejected with a rebuild message.
    manage schema-1 bank JSON. Recordings/previews are temporary and removed
    on normal exit; export any wet take you want to keep. No automatic external
    audio uploads.
+
+Feedback echo now keeps a shared one-second tail, with a linear fade over the
+last 100 ms. Bypassed or zero-feedback echoes and dry-only chains do not add
+silence. The waveform and timing reflect the actual rendered duration. If a
+long chain runs out of output space, the optional tail is shortened.
 
 The dry signal is after input SRC and automatic trim but before the effect chain;
 the input waveform is the original downmixed source (before trim). Dry and

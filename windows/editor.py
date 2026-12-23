@@ -337,6 +337,8 @@ class Editor:
             text += (f"\nPC DSP    {metrics['timingMs']['dsp']:.2f} ms"
                      f"\nPC full render    {metrics['timingMs']['total']:.2f} ms"
                      f"\nTrimmed    {metrics['trimmedSamples']/metrics['processingRate']:.2f} s")
+            if metrics.get("tailRequestedSamples",0):
+                text += f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
         self.timing.configure(text=text)
         self.waves.input = self.input_view
         self.waves.output = ({"duration":metrics["outputSamples"]/metrics["outputRate"],
@@ -765,7 +767,7 @@ class Editor:
             self.input_view={"duration":m["sourceSamples"]/m["sourceRate"],"envelope":m["inputEnvelope"],
                              "trim":(m["trimFirst"]/m["processingRate"],m["trimLast"]/m["processingRate"])}
             self.refresh_info()
-            self.status_text("Preview ready · Pre-FX / Wet")
+            self.status_text("Preview ready · Tail shortened by output capacity" if m.get("tailSamples",0)<m.get("tailRequestedSamples",0) else "Preview ready · Pre-FX / Wet")
             mode=self.play_when_ready
             self.play_when_ready=None
             if mode:

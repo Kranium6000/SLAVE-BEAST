@@ -28,6 +28,7 @@ struct Settings {
     float ceiling=0.3f;
     bool trim=true,overwrite=false;
     TrimConfig trimConfig{};
+    TailConfig tail{};
     std::string input,output,metrics,dry;
     std::vector<Effect> chain;
 };
@@ -75,7 +76,7 @@ Effect effect(const std::string& spec){
     return {d->kind,p[0],p[1],p[2],bypass};
 }
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.5\n"
+    std::cout<<"SLAVE BEAST desktop render 0.5.1\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
@@ -85,6 +86,8 @@ void help(){
       <<"  --max-input S      import duration limit (default 8 s)\n"
       <<"  --max-output S     render duration limit (default 16 s)\n"
       <<"  --ceiling R        final digital peak (default 0.3; not an SPL limit)\n"
+      <<"  --tail-ms N       shared effect decay window (default 1000; 0 disables)\n"
+      <<"  --tail-fade-ms N  final linear fade (default 100)\n"
       <<"  --dry FILE         limited pre-effect audition WAV + waveform metrics\n"
       <<"  --metrics FILE     write JSON timings/metadata, host only\n"
       <<"  --overwrite        permit existing output/metrics files (never input)\n"
@@ -93,7 +96,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.5\",\"preview\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.5.1\",\"preview\":true,\"effectTail\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -123,6 +126,8 @@ Settings parse(const std::vector<std::string>& argv){
         else if(opt=="--ceiling")c.ceiling=decimal(value());
         else if(opt=="--metrics")c.metrics=value();
         else if(opt=="--dry")c.dry=value();
+        else if(opt=="--tail-ms")c.tail.durationMs=decimal(value());
+        else if(opt=="--tail-fade-ms")c.tail.fadeMs=decimal(value());
         else if(opt=="--overwrite")c.overwrite=true;
         else throw std::runtime_error("Unknown option: "+opt);
     }
@@ -156,6 +161,7 @@ struct Metrics {
     Envelope inputEnvelope,outputEnvelope;
     double previewMs=0;
     std::size_t drySamples=0;
+    TailResult tail{};
 };
 void on_node(void* p,const NodeMetrics& m){
     // reserve max chain size before calling process, so callback does not allocate.
@@ -167,11 +173,12 @@ std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.5\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.5.1\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples
        <<",\n  \"trimThreshold\": "<<m.trimThreshold<<",\n  \"renderedSamples\": "<<m.renderedSamples<<",\n  \"outputSamples\": "<<m.outputSamples
+       <<",\n  \"tailRequestedSamples\": "<<m.tail.requestedSamples<<",\n  \"tailSamples\": "<<m.tail.paddedSamples<<",\n  \"tailFadeSamples\": "<<m.tail.fadeSamples
        <<",\n  \"peakBeforeLimit\": "<<m.peakBeforeLimit<<",\n  \"peakAfterLimit\": "<<m.peakAfterLimit
        <<",\n  \"timingMs\": {\"import\":"<<m.importMs<<",\"inputSrc\":"<<m.inputSrcMs<<",\"trim\":"<<m.trimMs<<",\"dsp\":"<<m.dspMs
        <<",\"outputSrc\":"<<m.outputSrcMs<<",\"pcm\":"<<m.pcmMs<<",\"export\":"<<m.exportMs<<",\"total\":"<<m.totalMs<<"},\n  \"nodes\": [";
@@ -232,7 +239,7 @@ int render(const Settings& c){
     }
     start=clock_us(nullptr);
     Hooks hooks{&m,nullptr,clock_us,on_node};
-    checked(process(working,work,c.chain.data(),c.chain.size(),hooks),"DSP");
+    checked(process(working,work,c.chain.data(),c.chain.size(),hooks,c.tail,&m.tail),"DSP");
     m.dspMs=elapsed(start);m.renderedSamples=working.count;start=clock_us(nullptr);
     const auto output_n=count_at(working.count,c.rate,c.outRate);
     if(output_n>static_cast<std::size_t>(std::floor(c.maxOutput*c.outRate)))throw std::runtime_error("Output duration exceeded");

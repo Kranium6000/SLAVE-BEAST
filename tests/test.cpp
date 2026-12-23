@@ -113,6 +113,45 @@ void filter_tests(unsigned rate){
     assert(process(eq.audio,eq.scratch,&shape,1)==Status::Ok);
     for(auto x:eq.samples)assert(std::isfinite(x)&&std::abs(x)<1);
 }
+void tail_tests(unsigned rate){
+    const Effect echo{Kind::Echo,100,.85f}, bypassed{Kind::Echo,100,.85f,0,true},
+                 zero{Kind::Echo,100,0}, gain{Kind::Gain,1};
+    const auto n=rate/10;
+    TailResult tail{};
+    Fixture f(rate,n,n+rate);
+    std::fill_n(f.samples.begin(),n,.5f);
+    assert(process(f.audio,f.scratch,&echo,1,{},{},&tail)==Status::Ok);
+    assert(f.audio.count==n+rate&&tail.requestedSamples==rate&&tail.paddedSamples==rate);
+    assert(tail.fadeSamples==n&&f.samples[n]>.4f&&f.samples[n+8*n]>.05f);
+    assert(f.samples.back()==0.f&&f.samples[f.audio.count-2]>0.f);
+    // Dry, zero-feedback, bypassed, empty and explicitly disabled tails.
+    for(const auto e:{gain,bypassed,zero}){
+        Fixture dry(rate,n,n+rate);dry.samples[0]=1;
+        assert(process(dry.audio,dry.scratch,&e,1,{},{},&tail)==Status::Ok);
+        assert(dry.audio.count==n&&tail.requestedSamples==0);
+    }
+    Fixture empty(rate,0,rate);
+    assert(process(empty.audio,empty.scratch,&echo,1,{},{},&tail)==Status::Ok&&empty.audio.count==0);
+    Fixture disabled(rate,n,n+rate);
+    assert(process(disabled.audio,disabled.scratch,&echo,1,{},TailConfig{0,100},&tail)==Status::Ok&&disabled.audio.count==n);
+    // Multiple echo nodes share the window, rather than adding one second each.
+    Fixture multi(rate,n,n+rate*2);multi.samples[0]=.5f;
+    const Effect two[]={echo,echo};
+    assert(process(multi.audio,multi.scratch,two,2,{},{},&tail)==Status::Ok&&multi.audio.count==n+rate);
+    // Capacity limit shortens the optional tail, including later varispeed.
+    Fixture limited(rate,rate/2,rate*2);
+    std::fill_n(limited.samples.begin(),rate/2,.5f);
+    const Effect stretch[]={echo,{Kind::Rate,.5f}};
+    assert(process(limited.audio,limited.scratch,stretch,2,{},{},&tail)==Status::Ok);
+    assert(tail.requestedSamples==rate&&tail.paddedSamples==rate/2&&limited.audio.count==rate*2);
+    assert(limited.samples.back()==0);
+    Fixture exact(rate,rate,rate);
+    assert(process(exact.audio,exact.scratch,&echo,1,{},{},&tail)==Status::Ok);
+    assert(exact.audio.count==rate&&tail.paddedSamples==0);
+    Fixture invalid(rate,rate,rate);
+    assert(process(invalid.audio,invalid.scratch,stretch,2,{},{},&tail)==Status::CapacityExceeded);
+    assert(invalid.audio.count==rate);
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
@@ -166,7 +205,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);}
-    std::cout<<"Core, registry, rate-aware filtering/delay, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);}
+    std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }
