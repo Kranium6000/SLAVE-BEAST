@@ -114,3 +114,7 @@ final authority. Device firmware remains a bring-up probe.
 ## Time/pitch extension (0.11)
 
 50 targets in total. WSOLA semitones and phase-vocoder transient reset are evaluated once per synthesis frame, using normalized output time. Duration ratio remains static.
+
+## Event extension (0.12)
+
+51 targets total. Event Reverse mix evaluates once per detected slice, before in-place editing; a follower sees the original node input. Other event controls are static within the render.

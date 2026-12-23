@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.11
+# SLAVE BEAST — Chain Editor 0.12
 
 Offline Windows editor. No ESP required.
 
@@ -12,7 +12,7 @@ py -3 -m pip install -r windows\requirements.txt
 ```
 
 WAV import and rendering work without that dependency. Build or **rebuild** the
-native renderer (version 0.11 required) in a Visual Studio Developer Command Prompt:
+native renderer (version 0.12 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
@@ -107,3 +107,7 @@ The shared catalog adds four spectral nodes and six modulation targets. The insp
 ## Time/pitch (0.11)
 
 WSOLA Time/Pitch and Phase Vocoder are available in the effect catalog. The inspector reports grain/FFT cadence and the timing panel includes correlation comparisons. See [Time and pitch](../docs/TIME_PITCH.md).
+
+## Event slicing (0.12)
+
+Four event-based editing nodes are available under Sample. The timing panel reports slice count. Dashed amber input markers show actual detected boundaries when an event node is the first active effect. Later maps refer to their own node input. See [Event slicing](../docs/EVENT_SLICING.md).

@@ -16,7 +16,7 @@ import capture
 renderer = str(Path(sys.argv[1]).resolve())
 rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-assert len(bank["buttons"]) == 6 and len(modules) == 53
+assert len(bank["buttons"]) == 6 and len(modules) == 57
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
 for log in (True, False):
@@ -146,6 +146,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert data["outputSamples"]>0 and data["outputEnvelope"]
         if i in (1,2,3): assert data["nodes"][0]["wsolaFrames"]>0 and data["nodes"][0]["wsolaComparisons"]>0
         if i==4: assert data["nodes"][0]["fftForwardFrames"]>0
+    events=model.read_bank(model.ROOT/"docs"/"PRESET_EVENTS.json",rates,modules)
+    model.save_bank(folder/"events.json",events,rates,modules)
+    assert model.read_bank(folder/"events.json",rates,modules)==events
+    for i in range(6):
+        wet,m=folder/f"event-{i}.wav",folder/f"event-{i}.json"
+        subprocess.run(model.render_command(renderer,events,i,source,wet,m,dry=folder/f"event-{i}-dry.wav"),check=True,capture_output=True)
+        data=json.loads(m.read_text())
+        assert data["outputSamples"]>0 and data["outputEnvelope"]
+        maps=[n for n in data["nodes"] if n.get("eventSlices",0)]
+        assert bool(maps)==(i!=0)
+        for node in maps:
+            cuts=node["eventBoundaries"]
+            assert len(cuts)==node["eventSlices"]+1 and cuts[0]==0 and cuts[-1]==node["inputSamples"]
+            assert all(a<b for a,b in zip(cuts,cuts[1:]))
     # Long Windows command lines are compacted into an owned temporary sidecar.
     big=copy.deepcopy(automation)
     points=[[i/15,(i%3)/2] for i in range(16)]
@@ -165,4 +179,4 @@ with tempfile.TemporaryDirectory() as tmp:
     node["modulation"]["frequencyHz"]["to"]=10000
     assert model.clip_modulation(node,"frequencyHz",0,3920)==1
     assert node["modulation"]["frequencyHz"]["to"]==3920
-print("Editor model and all seven six-preset banks passed")
+print("Editor model and all eight six-preset banks passed")

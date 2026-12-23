@@ -31,6 +31,7 @@ GROUPS = [
     ("paulStretch spectralFreeze spectralSmear formantShift", (12,24,48)),
     ("phaseVocoder", (12,24,48)),
     ("wsola", (32,64,128)),
+    ("eventShuffle eventRepeat eventStutter eventReverse", (12,24,48)),
 ]
 NODE_COST = {name: cost for names, cost in GROUPS for name in names.split()}
 PROFILES = ("fast", "middle", "slow")
@@ -94,6 +95,11 @@ def estimate(m, *, trim=True, clock=CLOCK):
                 cycles += node.get("wsolaFilterTaps",0)*(4,8,16)[i]
                 cycles += node.get("wsolaFrames",0)*(300,600,1200)[i]
                 if lanes:cycles += node.get("wsolaFrames",0)*lanes*(250,500,1000)[i]+count*(8,16,32)[i]
+            elif name.startswith("event"):
+                cycles += node.get("eventAnalysisSamples",0)*(18,36,72)[i]
+                cycles += node.get("eventJoins",0)*max(1,rate//500)*(12,24,48)[i]
+                cycles += node.get("eventSlices",0)*(200,400,800)[i]
+                if lanes:cycles += node.get("eventSlices",0)*lanes*(250,500,1000)[i]+count*(8,16,32)[i]
             elif lanes:
                 cycles += count*lanes*(18,36,72)[i]
                 cycles += math.ceil(count/max(1,rate//1000))*lanes*(250,500,1000)[i]
@@ -114,8 +120,9 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "kernel": 64*64*4+16,
         "automationLanes": sum(node.get("modulationLanes",0) for node in m["nodes"])*172,
     }
-    return {"model": "uncalibrated-scenarios-v5", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v6", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
+            "eventAnalysisSamples":sum(node.get("eventAnalysisSamples",0) for node in m["nodes"]),
             "fftButterflies": fft_butterflies,"wsolaComparisons":sum(n.get("wsolaComparisons",0) for n in m["nodes"]),"wsolaFilterTaps":sum(n.get("wsolaFilterTaps",0) for n in m["nodes"]),"srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
             "bufferBytes": memory, "bufferBytesTotal": sum(memory.values())}
 

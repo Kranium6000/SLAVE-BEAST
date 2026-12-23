@@ -62,7 +62,11 @@ constexpr Descriptor registry[] = {
     {Kind::SpectralSmear,"spectralSmear","spectral",1,3,{{"decayMs","ms",10,2000,240,false},{"windowMs","ms",20,350,55,false},{"mix","ratio",0,1,0.7f,false}},true,true},
     {Kind::FormantShift,"formantShift","spectral",1,3,{{"semitones","st",-12,12,-4,false},{"windowMs","ms",20,350,85,false},{"mix","ratio",0,1,1,false}},false,true},
     {Kind::Wsola,"wsola","pitch",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"semitones","st",-12,12,0,false},{"grainMs","ms",20,100,40,false}},true,true},
-    {Kind::PhaseVocoder,"phaseVocoder","spectral",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"windowMs","ms",20,350,85,false},{"transientReset","ratio",0,1,0.5f,false}},true,true}
+    {Kind::PhaseVocoder,"phaseVocoder","spectral",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"windowMs","ms",20,350,85,false},{"transientReset","ratio",0,1,0.5f,false}},true,true},
+    {Kind::EventShuffle,"eventShuffle","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"seed","",1,65535,1,false,true}},false,true},
+    {Kind::EventRepeat,"eventRepeat","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"repeats","",1,4,2,false,true}},true,true},
+    {Kind::EventStutter,"eventStutter","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"repeats","",1,12,3,false,true}},false,true},
+    {Kind::EventReverse,"eventReverse","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"mix","ratio",0,1,1,false}},false,true}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -275,8 +279,22 @@ std::size_t wsola_points(Effect e,unsigned rate,std::size_t n) noexcept {
     const auto stride=wsola_stride(rate);
     return (wsola_hop(e,rate,n)+stride-1)/stride;
 }
+bool event_kind(Kind k) noexcept {
+    return k==Kind::EventShuffle||k==Kind::EventRepeat||k==Kind::EventStutter||k==Kind::EventReverse;
+}
+bool event_active(Effect e) noexcept {
+    return e.kind==Kind::EventShuffle||
+           ((e.kind==Kind::EventRepeat||e.kind==Kind::EventStutter)&&e.c!=1)||
+           (e.kind==Kind::EventReverse&&active_parameter(e,2,e.c));
+}
+std::size_t event_workspace(Effect e,std::size_t n) noexcept {
+    // All maps have fixed bounded storage. Only variable-length shuffle needs
+    // a source copy; reverse automation stores one evaluated mix per slice.
+    return max_event_slices+1+(e.kind==Kind::EventShuffle?n+max_event_slices:
+        e.kind==Kind::EventReverse&&e.modulationCount?max_event_slices:0);
+}
 std::size_t required_workspace(Effect e,unsigned rate,std::size_t n) noexcept {
-    return n ? (spectral(e)?spectral_workspace(e,rate,n):wsola_active(e)?n+3*wsola_points(e,rate,n):granular(e)?n:local_workspace(e,rate)) : 0;
+    return n ? (event_active(e)?event_workspace(e,n):spectral(e)?spectral_workspace(e,rate,n):wsola_active(e)?n+3*wsola_points(e,rate,n):granular(e)?n:local_workspace(e,rate)) : 0;
 }
 std::size_t grain_length(Effect e,unsigned rate,std::size_t n) noexcept {
     if(!n)return 0;
@@ -467,6 +485,157 @@ struct FrameMod {
     }
 };
 struct SpectralStats {unsigned size=0;std::size_t forward=0,inverse=0,wsolaFrames=0,wsolaComparisons=0,wsolaFilterTaps=0;};
+struct EventStats {unsigned slices=0;std::size_t analysisSamples=0,joins=0;};
+// Low-cost onset detector. Short, rate-aware frames combine amplitude and
+// first difference; adaptive fast/slow baselines and hysteresis prevent a
+// loud sustained sound from turning into dozens of slices. Scan twice so the
+// relative floor is independent of take gain; never allocate a frame array.
+Status event_map(const Buffer& x,Effect e,float* cuts,const Hooks& h,EventStats& stats) noexcept {
+    const auto n=x.count,block=std::max<std::size_t>(1,samples_ms(5,x.rate));
+    const auto minSlice=std::max<std::size_t>(1,samples_ms(e.b,x.rate));
+    const auto pre=samples_ms(3,x.rate),snap=samples_ms(1,x.rate);
+    cuts[0]=0;unsigned count=1;
+    const auto feature=[&](std::size_t start,std::size_t end) noexcept {
+        float amp=0,diff=0,peak=0,prev=start?std::clamp(x.data[start-1],-1.f,1.f):0.f;
+        for(std::size_t k=start;k<end;++k){
+            const float v=std::clamp(x.data[k],-1.f,1.f),a=std::abs(v);
+            amp+=a;diff+=std::abs(v-prev);peak=std::max(peak,a);prev=v;
+        }
+        stats.analysisSamples+=end-start;
+        return (amp+.35f*diff)/(end-start)+.08f*peak;
+    };
+    float peak=0;
+    for(std::size_t i=0;i<n;i+=block){
+        if(cancelled(h))return Status::Cancelled;
+        peak=std::max(peak,feature(i,std::min(n,i+block)));
+    }
+    const float floor=1e-6f+peak*(.008f+.028f*(1-e.a)),ratio=1.3f+1.6f*(1-e.a);
+    float fast=0,slow=0;bool armed=true;
+    for(std::size_t i=0;i<n&&count<max_event_slices;i+=block){
+        if(cancelled(h))return Status::Cancelled;
+        const float level=feature(i,std::min(n,i+block)),old=fast;
+        fast=.55f*level+.45f*fast;
+        if(!armed&&(fast<=slow*1.12f+floor||level<=floor))armed=true;
+        const bool onset=armed&&fast>slow*ratio+floor&&level>old*1.12f+floor;
+        slow+=.10f*(level-slow);
+        if(!onset)continue;
+        // A rejected onset still disarms until the envelope subsides.
+        armed=false;
+        const auto last=static_cast<std::size_t>(cuts[count-1]);
+        const auto nominal=i>pre?i-pre:0;
+        if(nominal<last+minSlice||nominal>n||n-nominal<minSlice)continue;
+        // Find a low-amplitude boundary within +/- 1 ms around the pre-roll,
+        // never allowing a short slice. Prefer the nominal point on ties.
+        const auto lo=std::max(last+minSlice,nominal>snap?nominal-snap:0);
+        const auto hi=std::min(n-minSlice,nominal+snap);
+        auto best=nominal;float score=std::abs(x.data[best])+std::abs(x.data[best-1]);
+        for(auto k=lo;k<=hi;++k){
+            const float v=std::abs(x.data[k])+std::abs(x.data[k-1]);
+            if(v<score){score=v;best=k;}
+        }
+        stats.analysisSamples+=hi-lo+1;
+        cuts[count++]=static_cast<float>(best);
+    }
+    cuts[count]=static_cast<float>(n);stats.slices=count;
+    return Status::Ok;
+}
+Status event_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,std::size_t index,EventStats& stats) noexcept {
+    const auto n=x.count;
+    if(!n||!event_active(e))return Status::Ok;
+    float* cuts=scratch.data,*extra=cuts+max_event_slices+1;
+    auto rc=event_map(x,e,cuts,h,stats);if(rc!=Status::Ok)return rc;
+    const auto count=stats.slices;
+    if(h.eventMap)h.eventMap(h.user,index,cuts,count+1);
+    if(cancelled(h))return Status::Cancelled;
+    auto* a=x.data;
+    const auto cut=[&](unsigned i) noexcept {return static_cast<std::size_t>(cuts[i]);};
+    // Keep an exact duration, without dips on unedited joints. A short ramp
+    // from the previous output sample declicks a changed seam. It occupies
+    // at most half the new segment and leaves the pre-rolled onset intact.
+    const auto fade=std::max<std::size_t>(1,samples_ms(2,x.rate));
+    const auto join=[&](std::size_t at,std::size_t len) noexcept {
+        if(!at||!len)return;
+        const auto f=std::min(fade,len/2);
+        if(!f)return;
+        const float prev=a[at-1];
+        for(std::size_t j=0;j<f;++j){const float t=static_cast<float>(j+1)/f;a[at+j]=wet_mix(prev,a[at+j],t);}
+        ++stats.joins;
+    };
+    if(e.kind==Kind::EventShuffle){
+        if(count<2)return Status::Ok;
+        // Deterministic Fisher-Yates of indices, then concatenate full slices.
+        float* order=extra,*src=order+max_event_slices;
+        for(unsigned j=0;j<count;++j)order[j]=static_cast<float>(j);
+        uint32_t seed=static_cast<uint32_t>(e.c);
+        for(unsigned j=count-1;j>0;--j)std::swap(order[j],order[random_next(seed)%(j+1)]);
+        bool changed=false;for(unsigned j=0;j<count;++j)changed|=static_cast<unsigned>(order[j])!=j;
+        if(!changed)return Status::Ok;
+        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i))return Status::Cancelled;src[i]=a[i];}
+        std::size_t at=0,previousEnd=0;
+        for(unsigned j=0;j<count;++j){
+            if(cancelled(h))return Status::Cancelled;
+            const auto idx=static_cast<unsigned>(order[j]);const auto start=cut(idx),len=cut(idx+1)-start;
+            for(std::size_t k=0;k<len;++k){if(checkpoint(h,k))return Status::Cancelled;a[at+k]=src[start+k];}
+            if(j&&previousEnd!=start)join(at,len);
+            at+=len;previousEnd=start+len;
+        }
+    }else if(e.kind==Kind::EventRepeat){
+        const auto passes=static_cast<std::size_t>(e.c);
+        // Backward expansion: every destination is >= its source. No full copy.
+        for(unsigned j=count;j>0;--j){
+            const auto start=cut(j-1),len=cut(j)-start;
+            for(std::size_t p=passes;p>0;--p){
+                const auto at=start*passes+(p-1)*len;
+                for(std::size_t k=len;k>0;--k){if(checkpoint(h,k-1))return Status::Cancelled;a[at+k-1]=a[start+k-1];}
+            }
+        }
+        x.count=n*passes;
+        for(unsigned j=0;j<count;++j){
+            if(cancelled(h))return Status::Cancelled;
+            const auto start=cut(j),len=cut(j+1)-start;
+            for(std::size_t p=1;p<passes;++p)join(start*passes+p*len,len);
+        }
+    }else if(e.kind==Kind::EventStutter){
+        const auto passes=static_cast<std::size_t>(e.c);
+        bool previousEdited=false;
+        for(unsigned j=0;j<count;++j){
+            if(cancelled(h))return Status::Cancelled;
+            const auto start=cut(j),len=cut(j+1)-start,chunk=(len+passes-1)/passes;
+            // Keep the first part of the current slice intact until copies finish.
+            for(std::size_t k=chunk;k<len;k+=chunk){
+                const auto size=std::min(chunk,len-k);
+                for(std::size_t i=0;i<size;++i){if(checkpoint(h,i))return Status::Cancelled;a[start+k+i]=a[start+i];}
+            }
+            if(previousEdited)join(start,chunk);
+            for(std::size_t k=chunk;k<len;k+=chunk)join(start+k,std::min(chunk,len-k));
+            previousEdited=chunk<len;
+        }
+    }else if(e.kind==Kind::EventReverse){
+        // Evaluate all mix lanes before any in-place reversal. A follower
+        // therefore sees the original node input, not reversed or wet samples.
+        if(e.modulationCount){
+            FrameMod mod(e,x.rate,n,n);
+            for(unsigned j=0;j<count;++j){
+                if(!mod.at(cut(j),a,h))return Status::Cancelled;
+                extra[j]=mod.values.c;
+            }
+        }
+        float previousMix=0;
+        for(unsigned j=0;j<count;++j){
+            if(cancelled(h))return Status::Cancelled;
+            const auto start=cut(j),len=cut(j+1)-start;
+            const float mix=e.modulationCount?extra[j]:e.c;
+            if(mix!=0)for(std::size_t k=0;k<len/2;++k){
+                if(checkpoint(h,k))return Status::Cancelled;
+                const float l=a[start+k],r=a[start+len-1-k];
+                a[start+k]=wet_mix(l,r,mix);a[start+len-1-k]=wet_mix(r,l,mix);
+            }
+            if(mix!=0||previousMix!=0)join(start,len);
+            previousMix=mix;
+        }
+    }
+    return check_finite(x,h);
+}
 // WSOLA: search against the actual pending overlap, around absolute source
 // time (rather than accumulating alignment offsets). Independent grain pitch
 // uses interpolated reads; upward shifts get a one-time anti-alias FIR.
@@ -826,7 +995,7 @@ bool already_finite(Kind k) noexcept {
     case Kind::Comb:case Kind::Diffusion:case Kind::Reverb:case Kind::Gate:case Kind::Compressor:
     case Kind::Limiter:case Kind::Transient:case Kind::Fade:
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
-    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:return true;
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:case Kind::EventShuffle:case Kind::EventRepeat:case Kind::EventStutter:case Kind::EventReverse:return true;
     }
     return false;
 }
@@ -1133,7 +1302,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             return v*(1+e.a*difference);
         });
     }
-    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:return Status::Invalid;
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:case Kind::EventShuffle:case Kind::EventRepeat:case Kind::EventStutter:case Kind::EventReverse:return Status::Invalid;
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
         return grain_render(x,s,e,h);
     case Kind::Fade: {
@@ -1157,7 +1326,7 @@ bool modulatable(Kind k,unsigned p) noexcept {
     case Kind::PeakEq:case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf:
     case Kind::WaveShape:case Kind::HardClip:case Kind::Bitcrusher:case Kind::RateReduce:
     case Kind::Wavefolder:case Kind::Rectifier:case Kind::Slew:case Kind::Phaser:return true;
-    case Kind::PaulStretch:case Kind::PhaseVocoder:return p==2;
+    case Kind::PaulStretch:case Kind::PhaseVocoder:case Kind::EventReverse:return p==2;
     case Kind::Wsola:return p==1;
     case Kind::SpectralFreeze:return p==0;
     case Kind::SpectralSmear:case Kind::FormantShift:return p==0||p==2;
@@ -1171,7 +1340,7 @@ std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
     for(unsigned i=0;i<d->parameterCount;++i){
         const auto& p=d->parameters[i];if(!std::isfinite(v[i])||v[i]<p.minimum||v[i]>p.maximum)return 0;
     }
-    return spectral_kind(e.kind)?spectral_workspace(e,rate,0):e.kind==Kind::Wsola?3*wsola_points(e,rate,max_buffer_samples):local_workspace(e,rate);
+    return event_kind(e.kind)?event_workspace(e,0):spectral_kind(e.kind)?spectral_workspace(e,rate,0):e.kind==Kind::Wsola?3*wsola_points(e,rate,max_buffer_samples):local_workspace(e,rate);
 }
 void peak_limit(Buffer x,float ceiling) noexcept {
     if(!valid(x)||!std::isfinite(ceiling)) return;
@@ -1247,8 +1416,8 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
                 const auto div=static_cast<std::size_t>(e.a),idx=static_cast<std::size_t>(e.b);
                 n=slice_boundary(n,idx,div)-slice_boundary(n,idx-1,div);
             }
-            if(e.kind==Kind::Repeat||e.kind==Kind::PingPong){
-                const auto passes=static_cast<std::size_t>(e.a);
+            if(e.kind==Kind::Repeat||e.kind==Kind::PingPong||e.kind==Kind::EventRepeat){
+                const auto passes=static_cast<std::size_t>(e.kind==Kind::EventRepeat?e.c:e.a);
                 if(n>capacity/passes)return Status::CapacityExceeded;
                 n*=passes;
             }
@@ -1316,11 +1485,11 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             x.count+=padded; applied=padded;
         }
         const auto workspace=required_workspace(chain[j],x.rate,x.count);
-        SpectralStats fftStats{};
-        rc=spectral_kind(chain[j].kind)?spectral_render(x,s,chain[j],h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,s,chain[j],h,fftStats):apply(x,s,chain[j],h);
+        SpectralStats fftStats{};EventStats eventStats{};
+        rc=event_kind(chain[j].kind)?event_render(x,s,chain[j],h,j,eventStats):spectral_kind(chain[j].kind)?spectral_render(x,s,chain[j],h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,s,chain[j],h,fftStats):apply(x,s,chain[j],h);
         if(rc==Status::Ok&&!spectral_kind(chain[j].kind)&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
-        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse,fftStats.wsolaFrames,fftStats.wsolaComparisons,fftStats.wsolaFilterTaps});
+        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse,fftStats.wsolaFrames,fftStats.wsolaComparisons,fftStats.wsolaFilterTaps,eventStats.slices,eventStats.analysisSamples,eventStats.joins});
         if(rc!=Status::Ok) return rc;
     }
     // Fade the last part of the rendered take, bounded by inserted duration.

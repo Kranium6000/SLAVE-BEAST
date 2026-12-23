@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id":0,"name":"Original","processingSampleRate":48000,"chain":[]},
+    {"id":1,"name":"Tongue Tangle","processingSampleRate":24000,"chain":[
+      {"type":"eventShuffle","sensitivity":0.8,"minSliceMs":65,"seed":17}
+    ]},
+    {"id":2,"name":"Broken Record","processingSampleRate":16000,"chain":[
+      {"type":"eventStutter","sensitivity":0.7,"minSliceMs":95,"repeats":5},
+      {"type":"ring","frequencyHz":45,"mix":0.35}
+    ]},
+    {"id":3,"name":"Hiccup","processingSampleRate":24000,"chain":[
+      {"type":"eventRepeat","sensitivity":0.75,"minSliceMs":60,"repeats":2}
+    ]},
+    {"id":4,"name":"Reverse Speech","processingSampleRate":24000,"chain":[
+      {"type":"eventReverse","sensitivity":0.7,"minSliceMs":90,"mix":1,"modulation":{
+        "mix":{"source":"envelope","from":0,"to":1,"points":[[0,0],[0.3,1],[0.7,1],[1,0.2]]}
+      }},
+      {"type":"peakEq","frequencyHz":650,"gainDb":4,"q":1}
+    ]},
+    {"id":5,"name":"Stuttering Goblin","processingSampleRate":16000,"chain":[
+      {"type":"crop","start":0,"end":0.6},
+      {"type":"eventRepeat","sensitivity":0.75,"minSliceMs":70,"repeats":2},
+      {"type":"eventShuffle","sensitivity":0.65,"minSliceMs":80,"seed":33},
+      {"type":"waveshape","drive":3,"mix":0.35},
+      {"type":"reverb","size":1.1,"decaySeconds":1.4,"mix":0.3}
+    ]}
+  ],
+  "maxRecordingSeconds":8,
+  "maxOutputSeconds":16,
+  "latencyBudgetMs":1000,
+  "captureSampleRate":48000
+}

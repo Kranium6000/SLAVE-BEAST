@@ -53,7 +53,7 @@ void core(){
 }
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==53);
+    assert(n==57);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
@@ -219,7 +219,7 @@ void expanded_tests(unsigned rate){
     // Exercise every new module at default and both parameter extremes.
     for(std::size_t k=17;k<count;++k){
         const auto& d=ds[k];
-        if(d.category==std::string("spectral")||d.kind==Kind::Wsola)continue; // dedicated preflight tests below
+        if(d.category==std::string("spectral")||d.kind==Kind::Wsola||d.kind==Kind::EventReverse)continue; // dedicated preflight tests below
         for(int variant=-1;variant<=static_cast<int>(2*d.parameterCount);++variant){
             float p[3]={};
             for(unsigned j=0;j<d.parameterCount;++j){
@@ -345,7 +345,7 @@ void modulation_tests(unsigned rate){
     std::size_t dc=0;const auto* ds=descriptors(dc);unsigned targets=0;
     for(std::size_t j=0;j<dc;++j){
         const auto& d=ds[j];
-        if(d.category==std::string("spectral")||d.kind==Kind::Wsola)continue;
+        if(d.category==std::string("spectral")||d.kind==Kind::Wsola||d.kind==Kind::EventReverse)continue;
         for(unsigned k=0;k<d.parameterCount;++k){
             if(!modulatable(d.kind,k))continue;
             ++targets;
@@ -539,6 +539,138 @@ void spectral_tests(unsigned rate){
     assert(process(one,scratch,&follow,1)==Status::Ok&&one.count==rate/10);
     for(std::size_t i=0;i<one.count;++i)assert(std::isfinite(a[i]));
 }
+struct EventCapture {
+    NodeMetrics metrics{};
+    std::size_t node=0;unsigned count=0;float cuts[max_event_slices+1]{};
+};
+void event_metrics(void* p,const NodeMetrics& m){static_cast<EventCapture*>(p)->metrics=m;}
+void event_cuts(void* p,std::size_t node,const float* cuts,unsigned count){
+    auto& c=*static_cast<EventCapture*>(p);assert(count<=max_event_slices+1);
+    c.node=node;c.count=count;std::copy_n(cuts,count,c.cuts);
+}
+void event_tests(unsigned rate){
+    const auto n=rate*6/5;
+    std::vector<float> original(n,0.f);
+    unsigned eidx=0;
+    for(float start:{.04f,.30f,.62f,.91f}){
+        const auto first=static_cast<std::size_t>(std::round(start*rate));
+        for(std::size_t j=0;j<rate*45/1000;++j)
+            original[first+j]=(.2f+.1f*eidx)*std::sin(tau*(220+100*eidx)*j/rate);
+        ++eidx;
+    }
+    const auto fill=[&](Fixture& f){std::copy(original.begin(),original.end(),f.samples.begin());};
+    const auto test_map=[&](const EventCapture& c){
+        assert(c.metrics.eventSlices==4&&c.count==5&&c.cuts[0]==0&&c.cuts[4]==n);
+        for(unsigned j=1;j<4;++j){
+            const float expected[]={0,.30f,.62f,.91f};
+            assert(std::abs(c.cuts[j]/rate-expected[j])<.009f);
+        }
+        assert(c.metrics.eventAnalysisSamples>=n*2);
+    };
+    EventCapture c{};Hooks hooks{&c,nullptr,nullptr,event_metrics,event_cuts};
+    const auto scope=TailConfig{0,0};
+    Effect repeat{Kind::EventRepeat,.65f,60,3};
+    Fixture f(rate,n,n*3);fill(f);
+    ChainPlan plan{};
+    assert(plan_chain(n,n*3,rate,&repeat,1,plan,{},scope)==Status::Ok);
+    assert(plan.scratchSamples==max_event_slices+1&&plan.outputSamples==n*3);
+    std::vector<float> work(plan.scratchSamples);
+    Buffer w{work.data(),0,work.size(),rate};
+    assert(process(f.audio,w,&repeat,1,hooks,scope)==Status::Ok&&f.audio.count==n*3);
+    test_map(c);assert(c.metrics.eventJoins==8);
+    // Compare the entire unchanged interior of every repeated event. No lost
+    // audio or overwrite, including the first repeat of an overlapping region.
+    const std::size_t fade=rate/500+1;
+    for(unsigned j=0;j<4;++j){
+        const auto start=static_cast<std::size_t>(c.cuts[j]),len=static_cast<std::size_t>(c.cuts[j+1])-start;
+        for(unsigned p=0;p<3;++p)for(std::size_t k=p?fade:0;k<len;++k)
+            assert(f.samples[start*3+p*len+k]==original[start+k]);
+    }
+    Effect shuf{Kind::EventShuffle,.65f,60,17};
+    Fixture sh(rate,n,n*2),sh2(rate,n,n*2);fill(sh);fill(sh2);
+    assert(plan_chain(n,n*2,rate,&shuf,1,plan)==Status::Ok&&plan.scratchSamples==n+2*max_event_slices+1);
+    assert(process(sh.audio,sh.scratch,&shuf,1,hooks,scope)==Status::Ok&&sh.audio.count==n);
+    test_map(c);assert(process(sh2.audio,sh2.scratch,&shuf,1,{},scope)==Status::Ok&&sh.samples==sh2.samples);
+    assert(!std::equal(original.begin(),original.end(),sh.samples.begin()));
+    // Verify that shuffle concatenates full unequal slices, not equal divisions.
+    unsigned order[]={0,1,2,3};uint32_t seed=17;
+    for(unsigned j=3;j>0;--j){seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;std::swap(order[j],order[seed%(j+1)]);}
+    std::size_t out=0;
+    for(unsigned idx:order){
+        const auto start=static_cast<std::size_t>(c.cuts[idx]),len=static_cast<std::size_t>(c.cuts[idx+1])-start;
+        for(std::size_t k=fade;k<len;++k)assert(sh.samples[out+k]==original[start+k]);
+        out+=len;
+    }
+    assert(out==n);
+    Effect stutter{Kind::EventStutter,.65f,60,4};
+    Fixture st(rate,n,n);fill(st);
+    assert(process(st.audio,w,&stutter,1,hooks,scope)==Status::Ok&&st.audio.count==n);
+    test_map(c);assert(c.metrics.eventJoins>0);
+    for(unsigned j=0;j<4;++j){
+        const auto start=static_cast<std::size_t>(c.cuts[j]),len=static_cast<std::size_t>(c.cuts[j+1])-start,chunk=(len+3)/4;
+        for(std::size_t k=0;k<len;++k)if(k%chunk>=fade)assert(st.samples[start+k]==original[start+k%chunk]);
+    }
+    Effect rev{Kind::EventReverse,.65f,60,1};
+    Fixture r(rate,n,n);fill(r);
+    assert(process(r.audio,w,&rev,1,hooks,scope)==Status::Ok);
+    test_map(c);
+    for(unsigned j=0;j<4;++j){
+        const auto start=static_cast<std::size_t>(c.cuts[j]),len=static_cast<std::size_t>(c.cuts[j+1])-start;
+        for(std::size_t k=fade;k<len;++k)assert(r.samples[start+k]==original[start+len-1-k]);
+    }
+    auto lane=ramp(2,0,1);rev.modulation=&lane;rev.modulationCount=1;
+    Fixture mod(rate,n,n);fill(mod);
+    assert(plan_chain(n,n,rate,&rev,1,plan)==Status::Ok&&plan.scratchSamples==2*max_event_slices+1);
+    assert(process(mod.audio,mod.scratch,&rev,1,hooks,scope)==Status::Ok);
+    test_map(c);
+    assert(std::equal(original.begin(),original.begin()+static_cast<std::size_t>(c.cuts[1]),mod.samples.begin()));
+    assert(mod.samples!=r.samples);
+    // Every modulation source must stay finite and bounded.
+    for(unsigned k=0;k<=static_cast<unsigned>(ModSource::Follower);++k){
+        lane.source=static_cast<ModSource>(k);lane.pointCount=k==0?2:0;
+        fill(mod);assert(process(mod.audio,mod.scratch,&rev,1,{},scope)==Status::Ok);
+        for(auto v:mod.samples)assert(std::isfinite(v));
+    }
+    // Silence and steady tone are single region, not artificial beat grids.
+    Fixture silence(rate,rate,rate*2),steady(rate,rate,rate*2);tone(steady.audio,440);
+    auto steadyDry=steady.samples;
+    assert(process(silence.audio,silence.scratch,&shuf,1,hooks,scope)==Status::Ok&&c.metrics.eventSlices==1);
+    assert(process(steady.audio,steady.scratch,&shuf,1,hooks,scope)==Status::Ok&&c.metrics.eventSlices==1&&steady.samples==steadyDry);
+    // Capacity and scratch failures preflight before modifying the original.
+    Fixture tiny(rate,n,n);fill(tiny);const auto dry=tiny.samples;
+    Buffer missing{nullptr,0,0,rate};
+    assert(process(tiny.audio,missing,&repeat,1)==Status::CapacityExceeded&&tiny.samples==dry);
+    assert(process(tiny.audio,missing,&shuf,1)==Status::CapacityExceeded&&tiny.samples==dry);
+    Effect neutral{Kind::EventReverse,.65f,60,0};
+    assert(process(tiny.audio,missing,&neutral,1)==Status::Ok&&tiny.samples==dry);
+    // Cancel after analysis but before any rewriting; retain the dry take.
+    bool stop=false;
+    Hooks cancelHooks{&stop,[](void* v){return *static_cast<bool*>(v);},nullptr,nullptr,
+        [](void* v,std::size_t,const float*,unsigned){*static_cast<bool*>(v)=true;}};
+    Fixture cancelledTake(rate,n,n*3);fill(cancelledTake);
+    auto before=cancelledTake.samples;
+    assert(process(cancelledTake.audio,cancelledTake.scratch,&repeat,1,cancelHooks,scope)==Status::Cancelled);
+    assert(cancelledTake.audio.count==n&&cancelledTake.samples==before);
+    Effect chain[]={repeat,{Kind::Crop,.25f,.75f},{Kind::EventStutter,.8f,45,6}};
+    Fixture downstream(rate,n,n*3);fill(downstream);
+    assert(plan_chain(n,n*3,rate,chain,3,plan,{},scope)==Status::Ok);
+    assert(process(downstream.audio,downstream.scratch,chain,3,{},scope)==Status::Ok&&downstream.audio.count==plan.outputSamples);
+    // Empty and one-sample input remain valid.
+    Fixture empty(rate,0,1);
+    assert(process(empty.audio,missing,&repeat,1)==Status::Ok&&empty.audio.count==0);
+    Fixture one(rate,1,3);one.samples[0]=.23f;
+    assert(process(one.audio,w,&repeat,1)==Status::Ok&&one.audio.count==3);
+    assert(one.samples[0]==.23f&&one.samples[1]==.23f&&one.samples[2]==.23f);
+    if(rate==8000){
+        // Bounded map leaves the remainder as a final complete slice.
+        Fixture dense(rate,rate*30,rate*31);
+        for(std::size_t i=0;i<dense.audio.count;i+=rate/12)
+            for(std::size_t j=0;j<std::min<std::size_t>(rate/100,dense.audio.count-i);++j)dense.samples[i+j]=.8f*std::sin(tau*800*j/rate);
+        Effect max{Kind::EventStutter,1,20,2};
+        assert(process(dense.audio,w,&max,1,hooks,scope)==Status::Ok);
+        assert(c.metrics.eventSlices==max_event_slices&&c.cuts[c.count-1]==dense.audio.count);
+    }
+}
 void time_pitch_tests(unsigned rate){
     const std::size_t n=rate/2;
     const Buffer noScratch{nullptr,0,0,rate};
@@ -679,7 +811,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();fft_tests();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);}
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);event_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

@@ -62,4 +62,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert r["fftButterflies"]==0
             else:
                 assert r["fftButterflies"]>0 and r["wsolaComparisons"]==0
+        cmd=[renderer,str(d/"in.wav"),str(d/"out.wav"),"--rate",str(rate),
+             "--no-trim","--fx","eventRepeat:sensitivity=0.8,minSliceMs=60,repeats=2","--overwrite"]
+        m=json.loads(subprocess.check_output(cmd,text=True))
+        n=m["nodes"][0];result=estimate(m,trim=False)
+        assert n["eventSlices"]>=1 and n["eventBoundaries"][-1]==n["inputSamples"]
+        assert result["eventAnalysisSamples"]==n["eventAnalysisSamples"]>=n["inputSamples"]*2
+        assert n["scratchSamples"]==257 and n["outputSamples"]==2*n["inputSamples"]
 print("ESP scenario accounting: all six sample rates passed.")

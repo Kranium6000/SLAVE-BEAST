@@ -115,7 +115,7 @@ ModLane modulation(Kind kind,const std::string& spec){
     return m;
 }
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.11\n"
+    std::cout<<"SLAVE BEAST desktop render 0.12\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
@@ -137,7 +137,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.11\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"automation\":true,\"spectral\":true,\"timePitch\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.12\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"automation\":true,\"spectral\":true,\"timePitch\":true,\"eventSlicing\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -232,6 +232,7 @@ struct Metrics {
     double importMs=0,inputSrcMs=0,trimMs=0,dspMs=0,outputSrcMs=0,pcmMs=0,exportMs=0,totalMs=0;
     float trimThreshold=0,peakBeforeLimit=0,peakAfterLimit=0;
     std::vector<NodeMetrics> nodes;
+    std::vector<std::vector<uint32_t>> eventMaps;
     Envelope inputEnvelope,outputEnvelope;
     double previewMs=0;
     std::size_t drySamples=0;
@@ -242,13 +243,18 @@ void on_node(void* p,const NodeMetrics& m){
     // reserve max chain size before calling process, so callback does not allocate.
     static_cast<Metrics*>(p)->nodes.push_back(m);
 }
+void on_event_map(void* p,std::size_t index,const float* cuts,unsigned count){
+    // Each event node's map storage is reserved before process().
+    auto& dst=static_cast<Metrics*>(p)->eventMaps[index];
+    dst.clear();for(unsigned k=0;k<count;++k)dst.push_back(static_cast<uint32_t>(cuts[k]));
+}
 std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
     return static_cast<std::size_t>((static_cast<uint64_t>(n)*dest+source-1)/source);
 }
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.11\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.12\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples
@@ -262,7 +268,10 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
         if(!first)out<<',';
         first=false;
         out<<"{\"index\":"<<n.index<<",\"id\":\""<<name(n.kind)<<"\",\"inputSamples\":"<<n.inputSamples
-           <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<",\"modulationLanes\":"<<c.chain[n.index].modulationCount<<",\"fftSize\":"<<n.fftSize<<",\"fftForwardFrames\":"<<n.fftForwardFrames<<",\"fftInverseFrames\":"<<n.fftInverseFrames<<",\"wsolaFrames\":"<<n.wsolaFrames<<",\"wsolaComparisons\":"<<n.wsolaComparisons<<",\"wsolaFilterTaps\":"<<n.wsolaFilterTaps<<'}';
+           <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<",\"modulationLanes\":"<<c.chain[n.index].modulationCount<<",\"fftSize\":"<<n.fftSize<<",\"fftForwardFrames\":"<<n.fftForwardFrames<<",\"fftInverseFrames\":"<<n.fftInverseFrames<<",\"wsolaFrames\":"<<n.wsolaFrames<<",\"wsolaComparisons\":"<<n.wsolaComparisons<<",\"wsolaFilterTaps\":"<<n.wsolaFilterTaps
+           <<",\"eventSlices\":"<<n.eventSlices<<",\"eventAnalysisSamples\":"<<n.eventAnalysisSamples<<",\"eventJoins\":"<<n.eventJoins<<",\"eventBoundaries\":[";
+        bool firstCut=true;for(auto cut:m.eventMaps[n.index]){if(!firstCut)out<<',';firstCut=false;out<<cut;}
+        out<<"]}";
     }
     out<<"]";
     if(!c.dry.empty()){
@@ -277,7 +286,13 @@ int render(const Settings& c){
     if(!c.dry.empty()&&(same_path(inpath,drypath)||same_path(outpath,drypath)||(!c.metrics.empty()&&same_path(metricpath,drypath))))throw std::runtime_error("Preview and other files must be different files");
     if(!c.overwrite&&!c.dry.empty()&&fs::exists(drypath))throw std::runtime_error("Dry output exists");
     if(!c.overwrite&&(fs::exists(outpath)||(!c.metrics.empty()&&fs::exists(metricpath))))throw std::runtime_error("Output exists; choose a different path or use --overwrite");
-    Metrics m;m.nodes.reserve(c.chain.size());const auto total_start=clock_us(nullptr);auto start=clock_us(nullptr);
+    Metrics m;m.nodes.reserve(c.chain.size());m.eventMaps.resize(c.chain.size());
+    for(std::size_t i=0;i<c.chain.size();++i){
+        const auto k=c.chain[i].kind;
+        if(k==Kind::EventShuffle||k==Kind::EventRepeat||k==Kind::EventStutter||k==Kind::EventReverse)
+            m.eventMaps[i].reserve(max_event_slices+1);
+    }
+    const auto total_start=clock_us(nullptr);auto start=clock_us(nullptr);
     auto source=slavebeast::desktop::read_wav(inpath,c.maxInput);
     m.importMs=elapsed(start);m.sourceRate=source.rate;m.sourceChannels=source.channels;m.sourceSamples=source.mono.size();
     if(!c.dry.empty()){start=clock_us(nullptr);m.inputEnvelope=envelope(source.mono.data(),source.mono.size());m.previewMs+=elapsed(start);}
@@ -330,7 +345,7 @@ int render(const Settings& c){
         m.drySamples=dry.count;m.previewMs+=elapsed(start);
     }
     start=clock_us(nullptr);
-    Hooks hooks{&m,nullptr,clock_us,on_node};
+    Hooks hooks{&m,nullptr,clock_us,on_node,on_event_map};
     checked(process(working,work,c.chain.data(),c.chain.size(),hooks,c.tail,&m.tail),"DSP");
     std::vector<float>().swap(scratch);
     m.dspMs=elapsed(start);m.renderedSamples=working.count;start=clock_us(nullptr);

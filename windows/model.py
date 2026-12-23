@@ -25,8 +25,8 @@ def find_renderer():
 def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
-    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular") and data.get("automation") and data.get("spectral") and data.get("timePitch")):
-        raise ValueError("Rebuild slave-beast-render: editor 0.11 requires the time/pitch DSP renderer.")
+    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular") and data.get("automation") and data.get("spectral") and data.get("timePitch") and data.get("eventSlicing")):
+        raise ValueError("Rebuild slave-beast-render: editor 0.12 requires the event-slicing DSP renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 

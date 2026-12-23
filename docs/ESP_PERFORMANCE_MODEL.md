@@ -56,3 +56,7 @@ Actual forward and inverse FFT counts and FFT size feed butterfly estimates (N/2
 ## Time/pitch extension (0.11, model v5)
 
 WSOLA reports actual overlap correlation sample comparisons, FIR tap multiplies and synthesis frame counts. Phase vocoder uses actual FFT counts plus a separate phase-analysis charge per bin. Coefficients remain hypothetical, not measured on ESP hardware.
+
+## Event extension (0.12, model v6)
+
+Actual detector sample visits, slice counts and edited joins feed the scenario model. The coefficients remain hypothetical; detector timing and PSRAM behavior require hardware measurements.

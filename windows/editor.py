@@ -38,7 +38,7 @@ NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "phaser":"Phaser","comb":"Comb","diffusion":"Diffusion","reverb":"Reverb",
          "gate":"Gate","compressor":"Compressor","limiter":"Limiter","transient":"Transient Shaper","fade":"Fade",
          "timeStretch":"Granular Stretch","pitchShift":"Granular Pitch","grainCloud":"Grain Cloud","grainFreeze":"Grain Freeze",
-         "paulStretch":"Paulstretch","spectralFreeze":"Spectral Freeze","spectralSmear":"Spectral Smear","formantShift":"Formant Shift","wsola":"WSOLA Time/Pitch","phaseVocoder":"Phase Vocoder"}
+         "paulStretch":"Paulstretch","spectralFreeze":"Spectral Freeze","spectralSmear":"Spectral Smear","formantShift":"Formant Shift","wsola":"WSOLA Time/Pitch","phaseVocoder":"Phase Vocoder","eventShuffle":"Event Shuffle","eventRepeat":"Event Repeat","eventStutter":"Event Stutter","eventReverse":"Event Reverse"}
 LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
           "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
@@ -49,7 +49,7 @@ LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay"
           "decaySeconds":"Decay","thresholdDb":"Threshold","attackMs":"Attack",
           "releaseMs":"Release","amount":"Amount","fadeInMs":"Fade in","fadeOutMs":"Fade out",
           "grainMs":"Grain length","pitchRatio":"Pitch ratio","semitones":"Semitones","spreadMs":"Position spread",
-          "position":"Source position","durationSeconds":"Duration","windowMs":"FFT window","smear":"Spectral blur","decayMs":"Decay","transientReset":"Transient reset"}
+          "position":"Source position","durationSeconds":"Duration","windowMs":"FFT window","smear":"Spectral blur","decayMs":"Decay","transientReset":"Transient reset","sensitivity":"Onset sensitivity","minSliceMs":"Min. slice length"}
 
 
 def title(kind):
@@ -105,6 +105,11 @@ class Waves(tk.Canvas):
                 lo, hi = max(-1, min(1, low)), max(-1, min(1, high))
                 self.create_line(x, center-amplitude*hi, x, center-amplitude*lo, fill=color,
                                  width=max(1, min(3, extent / max(len(points), 1))))
+            if index==0:
+                for t in data.get("events",[]):
+                    if 0<t<data["duration"]:
+                        pos=left+usable*t/span
+                        self.create_line(pos,y+2,pos,y+track-6,fill="#d5aa67",dash=(3,2))
         if self.input or self.output:
             for i in range(6):
                 x = left + usable*i/5
@@ -364,10 +369,20 @@ class Editor:
             if fft_frames:text+=f"\nFFT passes    {fft_frames}"
             alignment=sum(n.get("wsolaComparisons",0) for n in metrics["nodes"])
             if alignment:text+=f"\nWSOLA comparisons    {alignment:,}"
+            event_nodes=[n for n in metrics["nodes"] if n.get("eventSlices",0)]
+            if event_nodes:text+=f"\nEvent slices    {sum(n['eventSlices'] for n in event_nodes)}"
             if metrics.get("tailRequestedSamples",0):
                 text += f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
         self.timing.configure(text=text)
-        self.waves.input = self.input_view
+        # Only the first active node's map corresponds to the raw input
+        # waveform (plus trim offset). Later nodes report counts but cannot
+        # truthfully overlay their post-effect coordinates on the raw take.
+        self.waves.input = dict(self.input_view) if self.input_view else None
+        if self.waves.input is not None and metrics and metrics["nodes"]:
+            first=metrics["nodes"][0]
+            boundaries=first.get("eventBoundaries",[])
+            if boundaries:
+                self.waves.input["events"]=[(metrics["trimFirst"]+k)/metrics["processingRate"] for k in boundaries[1:-1]]
         self.waves.output = ({"duration":metrics["outputSamples"]/metrics["outputRate"],
                               "envelope":metrics["outputEnvelope"]} if metrics else None)
         self.waves.draw()
