@@ -13,25 +13,29 @@ import subprocess
 import tempfile
 import time
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 import capture
 import audio_import
 import model
+import ui_logic
+import esp_budget
 import modulation
 import paths
 import updater
 from version import APP_VERSION
 
-BG = "#111318"
-PANEL = "#191c23"
-SURFACE = "#232731"
-BORDER = "#303541"
-FG = "#e7e9ed"
-DIM = "#9ca4b3"
-ACCENT = "#b93c4e"
-WET = "#ed7787"
-DRY = "#86b6bb"
+BG = "#101113"
+PANEL = "#181a1d"
+SURFACE = "#222529"
+BORDER = "#34373d"
+FG = "#eef0f1"
+DIM = "#a0a5ae"
+ACCENT = "#a93d4e"
+WET = "#ec7885"
+DRY = "#8abdc0"
+WARN = "#d6ac6f"
+TRANSPORT_TAG = "SlaveBeastTransport"
 FONT = "Segoe UI"
 NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "rate":"Varispeed", "crop":"Crop", "lowpass":"Low-pass", "highpass":"High-pass",
@@ -70,7 +74,7 @@ def fmt(value):
 class Waves(tk.Canvas):
     """Two true min/max envelopes on a shared time axis; fixed full-scale amplitude."""
     def __init__(self, parent):
-        super().__init__(parent, height=160, bg=PANEL, highlightthickness=0)
+        super().__init__(parent, height=142, bg=PANEL, highlightthickness=0)
         self.input = None
         self.output = None
         self.bind("<Configure>", lambda _: self.draw())
@@ -127,6 +131,78 @@ class Waves(tk.Canvas):
             self.create_text(12,height-8,text="seconds",anchor="w",fill=DIM,font=(FONT,8))
 
 
+class Slider(tk.Canvas):
+    """Compact direct-position slider; actual range mapping is owned by model."""
+    def __init__(self,parent,variable,command,*,disabled=False):
+        super().__init__(parent,height=22,bg=PANEL,highlightthickness=0,
+                         takefocus=not disabled,cursor="arrow")
+        self.variable,self.command,self.disabled=variable,command,disabled
+        self.trace=variable.trace_add("write",self.redraw)
+        self.bind("<Configure>",self.redraw)
+        self.bind("<FocusIn>",self.redraw)
+        self.bind("<FocusOut>",self.redraw)
+        self.bind("<Button-1>",self.press)
+        self.bind("<B1-Motion>",self.press)
+        self.bind("<Left>",lambda e:self.nudge(-.01))
+        self.bind("<Right>",lambda e:self.nudge(.01))
+        self.bind("<Home>",lambda e:self.change(0))
+        self.bind("<End>",lambda e:self.change(1))
+        self.bind("<Destroy>",self.dispose)
+    def dispose(self,event):
+        if event.widget is self:
+            try:self.variable.trace_remove("write",self.trace)
+            except tk.TclError:pass
+    def redraw(self,*_):
+        if not self.winfo_exists():return
+        self.delete("all")
+        left,right=8,max(9,self.winfo_width()-8)
+        x=left+(right-left)*max(0,min(1,self.variable.get()))
+        color="#59606a" if self.disabled else WET
+        self.create_line(left,11,right,11,fill=BORDER,width=4,capstyle="round")
+        self.create_line(left,11,x,11,fill=color,width=4,capstyle="round")
+        self.create_oval(x-5,6,x+5,16,fill=color,outline="")
+        if self.focus_get()==self and not self.disabled:
+            self.create_oval(x-8,3,x+8,19,outline=DIM)
+    def change(self,value):
+        if not self.disabled:
+            self.command(max(0,min(1,value)))
+        return "break"
+    def press(self,event):
+        if not self.disabled:
+            self.focus_set()
+            return self.change((event.x-8)/max(1,self.winfo_width()-16))
+        return "break"
+    def nudge(self,value):
+        return self.change(self.variable.get()+value)
+
+
+class ScrollPanel(ttk.Frame):
+    """Inspector scrolling stays local, including when hovering its child widgets."""
+    def __init__(self,parent):
+        super().__init__(parent,style="Panel.TFrame")
+        self.canvas=tk.Canvas(self,bg=PANEL,highlightthickness=0,width=1,height=1)
+        self.bar=ttk.Scrollbar(self,orient="vertical",command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.canvas.pack(side="left",fill="both",expand=True)
+        self.bar.pack(side="right",fill="y")
+        self.content=ttk.Frame(self.canvas,style="Panel.TFrame",padding=(0,0,9,0))
+        self.slot=self.canvas.create_window((0,0),window=self.content,anchor="nw")
+        self.content.bind("<Configure>",self.sync)
+        self.canvas.bind("<Configure>",self.resize)
+        self.canvas.bind("<MouseWheel>",self.wheel)
+    def sync(self,_=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+    def resize(self,event):
+        self.canvas.itemconfigure(self.slot,width=event.width)
+        self.sync()
+    def wheel(self,event):
+        self.canvas.yview_scroll(-max(-4,min(4,int(event.delta/120) or (1 if event.delta>0 else -1))),"units")
+        return "break"
+    def wire(self,widget):
+        widget.bind("<MouseWheel>",self.wheel,add="+")
+        for child in widget.winfo_children():self.wire(child)
+
+
 class Editor:
     def __init__(self, root, renderer, rates, modules):
         self.root, self.renderer, self.rates, self.modules = root, renderer, rates, modules
@@ -149,6 +225,11 @@ class Editor:
         self.edit_group = None
         self.button_id, self.node_id = 0, None
         self.source = None
+        self.source_seconds = None
+        self.last_mode = "wet"
+        self.space_down = False
+        self.space_release_job = None
+        self.full_range = tk.BooleanVar(value=bool(self.settings.get("fullRange",False)))
         self.original_source = None
         self.import_job = None
         self.import_queue = queue.Queue()
@@ -172,6 +253,7 @@ class Editor:
         self.refreshing = False
         self.parameter_controls = {}
         self.drag_origin = None
+        self.chain_menu = None
         self.build()
         self.refresh()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -200,8 +282,8 @@ class Editor:
                     r.iconbitmap(default=str(icon))
                 except tk.TclError:
                     pass
-        r.geometry("1280x850")
-        r.minsize(1050, 780)
+        r.geometry("1260x820")
+        r.minsize(960, 660)
         r.configure(bg=BG)
         style = ttk.Style(r)
         style.theme_use("clam")
@@ -209,9 +291,20 @@ class Editor:
                         bordercolor=BORDER, troughcolor=BG, font=(FONT,10))
         style.configure("Panel.TFrame", background=PANEL)
         style.configure("Panel.TLabel", background=PANEL)
+        style.configure("Section.TLabel",background=PANEL,foreground=DIM,font=(FONT,10,"bold"))
+        style.configure("Small.TButton",padding=(7,3),font=(FONT,9))
+        style.configure("Text.TButton",background=PANEL,foreground=FG,padding=(4,4),
+                        anchor="w",font=(FONT,10))
+        style.configure("Warn.TLabel",background=PANEL,foreground=WARN,font=(FONT,9))
+        style.configure("Budget.Horizontal.TProgressbar",background=DRY,troughcolor=BORDER,
+                        bordercolor=PANEL,lightcolor=DRY,darkcolor=DRY,thickness=5)
+        style.configure("Over.Horizontal.TProgressbar",background=WARN,troughcolor=BORDER,
+                        bordercolor=PANEL,lightcolor=WARN,darkcolor=WARN,thickness=5)
+        style.configure("TScrollbar",background=SURFACE,troughcolor=PANEL,bordercolor=PANEL,
+                        arrowcolor=DIM)
         style.configure("Dim.TLabel", background=PANEL, foreground=DIM)
-        style.configure("TButton", background=SURFACE, padding=(12,7), relief="flat", borderwidth=0)
-        style.map("TButton", background=[("active", "#343b49"), ("disabled", PANEL)],
+        style.configure("TButton", background=SURFACE, padding=(10,6), relief="flat", borderwidth=0)
+        style.map("TButton", background=[("active", "#34383f"), ("disabled", PANEL)],
                   foreground=[("disabled", "#636b78")])
         style.configure("Accent.TButton", background=ACCENT, foreground="white")
         style.map("Accent.TButton", background=[("active", "#d34b60"), ("disabled", PANEL)])
@@ -220,8 +313,8 @@ class Editor:
         style.map("TCombobox", fieldbackground=[("readonly", SURFACE)])
         style.configure("TEntry", insertcolor=FG, padding=5)
         style.configure("Treeview", background=PANEL, fieldbackground=PANEL,
-                        rowheight=36, borderwidth=0)
-        style.map("Treeview", background=[("selected", "#4b2a38")])
+                        rowheight=34, borderwidth=0)
+        style.map("Treeview", background=[("selected", "#3a2a31")])
         style.configure("Treeview.Heading", background=SURFACE, foreground=DIM, relief="flat")
         style.configure("Horizontal.TScale", background=PANEL, troughcolor=SURFACE, sliderlength=18)
         r.option_add("*TCombobox*Listbox.background", SURFACE)
@@ -230,7 +323,7 @@ class Editor:
 
         top = ttk.Frame(r, padding=(18,12))
         top.pack(fill="x")
-        ttk.Label(top, text="SLAVE BEAST", font=(FONT,21,"bold")).pack(side="left")
+        ttk.Label(top, text="SLAVE BEAST", font=(FONT,17,"bold")).pack(side="left")
         self.file_label = ttk.Label(top, foreground=DIM)
         self.file_label.pack(side="left", padx=20)
         for label, fn in (("Save As", self.save_as), ("Save", self.save), ("Open", self.open_bank)):
@@ -242,11 +335,11 @@ class Editor:
 
         body = ttk.Frame(r)
         body.pack(fill="both", expand=True, padx=16, pady=(0,12))
-        body.columnconfigure(0, minsize=194, weight=0)
-        body.columnconfigure(1, minsize=390, weight=2)
-        body.columnconfigure(2, minsize=310, weight=1)
+        body.columnconfigure(0, minsize=175, weight=0)
+        body.columnconfigure(1, minsize=320, weight=3)
+        body.columnconfigure(2, minsize=310, weight=2)
         body.rowconfigure(0, weight=1)
-        left, mid, right = [ttk.Frame(body, style="Panel.TFrame", padding=14) for _ in range(3)]
+        left, mid, right = [ttk.Frame(body, style="Panel.TFrame", padding=12) for _ in range(3)]
         for col, frame in enumerate((left,mid,right)):
             frame.grid(row=0,column=col,sticky="nsew",padx=(0,9) if col<2 else 0)
 
@@ -257,11 +350,7 @@ class Editor:
                                   height=6, width=19)
         self.buttons.pack(fill="x", pady=(1,12), ipady=7)
         self.buttons.bind("<<ListboxSelect>>", self.select_button)
-        ttk.Label(left, text="Preset name", style="Dim.TLabel").pack(anchor="w",pady=(3,4))
-        self.name = ttk.Entry(left)
-        self.name.pack(fill="x")
-        self.name.bind("<Return>", self.rename)
-        self.name.bind("<FocusOut>", self.rename)
+        ttk.Button(left,text="Rename preset…",style="Small.TButton",command=self.rename_dialog).pack(fill="x")
         ttk.Label(left, text="Processing rate", style="Dim.TLabel").pack(anchor="w",pady=(14,4))
         self.rate = ttk.Combobox(left, values=[f"{n/1000:g} kHz" for n in self.rates],
                                  state="readonly", width=13)
@@ -276,52 +365,60 @@ class Editor:
         ttk.Label(head,text="Effect chain",font=(FONT,13,"bold"),style="Panel.TLabel").pack(side="left")
         self.chain_count = ttk.Label(head,style="Dim.TLabel")
         self.chain_count.pack(side="right")
-        self.effect_ids = sorted(self.modules, key=lambda k:(self.modules[k]["category"],title(k)))
-        add = ttk.Frame(mid,style="Panel.TFrame")
-        add.pack(fill="x",pady=(0,8))
-        self.kind = ttk.Combobox(add,values=[f"{title(k)}  ·  {self.modules[k]['category']}" for k in self.effect_ids],
-                                 state="readonly")
-        self.kind.current(0)
-        self.kind.pack(side="left",fill="x",expand=True)
-        ttk.Button(add,text="+ Add effect",command=self.add).pack(side="right",padx=(7,0))
+        self.add_button=ttk.Button(head,text="+ Add",style="Accent.TButton",command=self.add_menu)
+        self.add_button.pack(side="right",padx=(0,10))
         stack = ttk.Frame(mid,style="Panel.TFrame")
         stack.pack(fill="both",expand=True)
         self.tree = ttk.Treeview(stack,columns=("state","effect","time"),show="headings",selectmode="browse")
         self.tree.heading("state",text="On")
         self.tree.heading("effect",text="Effect")
         self.tree.heading("time",text="PC ms")
-        self.tree.column("state",width=45,minwidth=38,stretch=False,anchor="center")
+        self.tree.column("state",width=40,minwidth=38,stretch=False,anchor="center")
         self.tree.column("effect",width=180,minwidth=100)
-        self.tree.column("time",width=72,minwidth=55,stretch=False,anchor="e")
+        self.tree.column("time",width=65,minwidth=55,stretch=False,anchor="e")
         self.tree.tag_configure("bypassed", foreground="#77808e")
+        self.tree.tag_configure("alternate", background="#1c1e22")
         self.tree.pack(side="left",fill="both",expand=True)
+        self.drop_line=tk.Frame(self.tree,bg=WET,height=2)
         scroll = ttk.Scrollbar(stack,orient="vertical",command=self.tree.yview)
         scroll.pack(side="right",fill="y")
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>",self.select_node)
         self.tree.bind("<ButtonPress-1>",self.drag_start)
+        self.tree.bind("<B1-Motion>",self.drag_motion)
         self.tree.bind("<ButtonRelease-1>",self.drag_end)
+        self.tree.bind("<Button-3>",self.context_menu)
+        self.tree.bind("<Shift-F10>",self.keyboard_menu)
+        self.tree.bind("<Insert>",lambda _:self.add_menu())
         self.tree.bind("<Delete>",lambda _:self.delete())
-        bar = ttk.Frame(mid,style="Panel.TFrame")
-        bar.pack(fill="x",pady=(9,0))
-        for label, fn in (("↑",lambda:self.move(-1)),("↓",lambda:self.move(1)),
-                          ("Duplicate",self.duplicate),("Bypass",self.bypass),("Delete",self.delete)):
-            ttk.Button(bar,text=label,command=fn,padding=(7,6)).pack(side="left",padx=(0,4))
-        ttk.Label(mid,text="Auto-trim → FX chain → peak limit",style="Dim.TLabel").pack(anchor="w",pady=(8,0))
+        self.tree.bind("<Control-Up>",lambda _:self.move(-1))
+        self.tree.bind("<Control-Down>",lambda _:self.move(1))
+        bar=ttk.Frame(mid,style="Panel.TFrame")
+        bar.pack(fill="x",pady=(8,0))
+        ttk.Label(bar,text="Right-click to add or edit  ·  Drag to reorder",
+                  style="Dim.TLabel",font=(FONT,9)).pack(side="left")
+        ttk.Button(bar,text="⋯",style="Small.TButton",command=self.more_menu).pack(side="right")
 
-        self.heading(right,"Parameters")
-        self.inspector = ttk.Frame(right,style="Panel.TFrame")
-        self.inspector.pack(fill="both",expand=True)
+        inspector_head=ttk.Frame(right,style="Panel.TFrame")
+        inspector_head.pack(fill="x",pady=(0,10))
+        ttk.Label(inspector_head,text="Parameters",style="Section.TLabel").pack(side="left")
+        ttk.Checkbutton(inspector_head,text="Full range",variable=self.full_range,
+                        command=self.toggle_range).pack(side="right")
+        self.inspector_scroll = ScrollPanel(right)
+        self.inspector_scroll.pack(fill="both",expand=True)
+        self.inspector=self.inspector_scroll.content
         ttk.Separator(right).pack(fill="x",pady=8)
-        self.heading(right,"DSP budget")
-        self.timing = ttk.Label(right,style="Dim.TLabel",justify="left",wraplength=280)
+        ttk.Label(right,text="DSP budget",style="Section.TLabel").pack(anchor="w",pady=(0,5))
+        self.timing = ttk.Label(right,style="Dim.TLabel",justify="left",wraplength=280,font=(FONT,9))
         self.timing.pack(anchor="w",pady=(0,4))
+        self.budget_bar=ttk.Progressbar(right,maximum=1,mode="determinate",style="Budget.Horizontal.TProgressbar")
+        self.budget_bar.pack(fill="x")
 
         dock = ttk.Frame(r,style="Panel.TFrame",padding=(14,10))
         dock.pack(fill="x",padx=16,pady=(0,8))
         controls = ttk.Frame(dock,style="Panel.TFrame")
         controls.pack(fill="x",pady=(0,7))
-        self.record_button = ttk.Button(controls,text="● Record",style="Accent.TButton",command=self.toggle_record)
+        self.record_button = ttk.Button(controls,text="● Record",style="TButton",command=self.toggle_record)
         self.record_button.pack(side="left",padx=(0,4))
         ttk.Button(controls,text="Mic…",command=self.choose_mic).pack(side="left",padx=(0,8))
         self.import_button = ttk.Button(controls,text="Import audio",command=self.import_audio)
@@ -332,7 +429,8 @@ class Editor:
         self.dry_button.pack(side="left",padx=3)
         self.wet_button = ttk.Button(controls,text="▶ Wet",style="Accent.TButton",command=lambda:self.audition("wet"))
         self.wet_button.pack(side="left",padx=3)
-        ttk.Button(controls,text="■ Stop",command=self.stop).pack(side="left",padx=3)
+        self.stop_button=ttk.Button(controls,text="■ Stop",command=self.stop)
+        self.stop_button.pack(side="left",padx=3)
         self.export = ttk.Button(controls,text="Export WAV",command=self.export_wav,state="disabled")
         self.export.pack(side="left",padx=(3,0))
         self.waves = Waves(dock)
@@ -343,23 +441,36 @@ class Editor:
         self.replay = tk.BooleanVar(value=False)
         ttk.Checkbutton(options,text="Auto-render edits",variable=self.auto,command=self.auto_changed).pack(side="left")
         ttk.Checkbutton(options,text="Replay after render",variable=self.replay).pack(side="left",padx=10)
-        ttk.Label(options,text="Space  Play / Stop  ·  Ctrl+Z  Undo",style="Dim.TLabel").pack(side="right")
-        self.status = ttk.Label(r,text="Offline · ESP not connected",padding=(16,2),foreground=DIM)
-        self.status.pack(fill="x",pady=(0,5))
-        footer = ttk.Frame(r,padding=(16,0,16,5))
+        ttk.Label(options,text="Space  Play / Stop",style="Dim.TLabel",font=(FONT,9)).pack(side="right")
+        footer = ttk.Frame(r,padding=(16,2,16,7))
         footer.pack(fill="x")
-        ttk.Label(footer,text=f"v{APP_VERSION}",foreground=DIM).pack(side="left")
-        self.update_button = ttk.Button(footer,text="Check for updates",command=self.update_clicked)
+        self.status=ttk.Label(footer,text="Offline · ESP not connected",foreground=DIM)
+        self.status.pack(side="left",fill="x",expand=True)
+        ttk.Label(footer,text=f"v{APP_VERSION}",foreground=DIM).pack(side="right",padx=(8,0))
+        self.update_button=ttk.Button(footer,text="Check for updates",style="Small.TButton",command=self.update_clicked)
         self.update_button.pack(side="right")
         r.bind("<Control-s>",lambda _: self.save())
         r.bind("<Control-Shift-S>",lambda _: self.save_as())
         r.bind("<Control-z>",lambda _: self.undo())
         r.bind("<Control-y>",lambda _: self.redo())
-        r.bind("<space>",self.space)
+        r.bind_class(TRANSPORT_TAG,"<KeyPress-space>",self.space)
+        r.bind_class(TRANSPORT_TAG,"<KeyRelease-space>",self.release_space)
+        r.bind("<FocusOut>",lambda _:r.after_idle(self.check_focus),add="+")
+        self.wire_transport(r)
+
+    def wire_transport(self,widget):
+        # A first-priority bind tag prevents focused buttons, sliders, entries
+        # and tree widgets from consuming Space before transport sees it.
+        tags=widget.bindtags()
+        if TRANSPORT_TAG not in tags:
+            widget.bindtags((TRANSPORT_TAG,*tags))
+        for child in widget.winfo_children():
+            self.wire_transport(child)
 
     def remember(self):
         try:
             self.settings["lastBank"] = str(self.bank_path.resolve()) if self.bank_path else None
+            self.settings["fullRange"] = self.full_range.get()
             paths.write_settings(self.settings)
         except OSError:
             pass  # Saving the bank itself is independent of preferences.
@@ -431,7 +542,6 @@ class Editor:
             return
         for key in list(self.parameter_controls):
             self.commit_entry(key)
-        self.rename()
         if self.dirty:
             if not messagebox.askyesno("Save changes","Save your preset bank before installing?",parent=self.root):
                 return
@@ -461,13 +571,11 @@ class Editor:
         for b in self.bank["buttons"]:
             self.buttons.insert("end",f"  {b['id']+1:02d}   {b['name']}")
         self.buttons.selection_set(self.button_id)
-        self.name.delete(0,"end")
-        self.name.insert(0,self.button["name"])
         self.rate.current(self.rates.index(self.button["processingSampleRate"]))
         self.tree.delete(*self.tree.get_children())
         for i,node in enumerate(self.chain):
             self.tree.insert("","end",iid=str(i),values=("○" if node.get("bypass") else "●",
-                f"{i+1:02d}   {title(node['type'])}"+("  ~" if node.get("modulation") else ""),"—"),tags=("bypassed",) if node.get("bypass") else ())
+                f"{i+1:02d}   {title(node['type'])}"+("  ~" if node.get("modulation") else ""),"—"),tags=tuple(t for t,enabled in (("alternate",i%2),("bypassed",node.get("bypass"))) if enabled))
         if self.node_id is not None and 0 <= self.node_id < len(self.chain):
             self.tree.selection_set(str(self.node_id))
             self.tree.see(str(self.node_id))
@@ -477,33 +585,36 @@ class Editor:
         self.show_inspector()
         self.refresh_info()
 
-    def refresh_info(self):
+    def refresh_info(self,redraw=True):
         self.file_label.configure(text=(self.bank_path.name if self.bank_path else "Untitled bank") +
                                   ("  •" if self.dirty else ""))
         self.undo_button.configure(state="normal" if self.history.past else "disabled")
         self.redo_button.configure(state="normal" if self.history.future else "disabled")
-        self.chain_count.configure(text=f"{len(self.chain)} effects")
+        self.chain_count.configure(text=f"{len(self.chain)} FX")
+        self.add_button.configure(state="normal" if len(self.chain)<model.MAX_NODES else "disabled")
         metrics = self.result["metrics"] if self.result else None
         times = {n["index"]:n["elapsedMs"] for n in metrics["nodes"]} if metrics else {}
         for i in range(len(self.chain)):
             if self.tree.exists(str(i)):
                 self.tree.set(str(i),"time",f"{times[i]:.2f}" if i in times else "—")
-        text = f"ESP target    {self.bank.get('latencyBudgetMs',1000):g} ms\nESP measured    —"
+        target=self.bank.get("latencyBudgetMs",1000)
+        text=f"Target {target:g} ms  ·  ESP not measured"
+        self.budget_bar.configure(value=0,style="Budget.Horizontal.TProgressbar")
+        self.timing.configure(foreground=DIM)
         if metrics:
-            text += (f"\nPC DSP    {metrics['timingMs']['dsp']:.2f} ms"
-                     f"\nPC full render    {metrics['timingMs']['total']:.2f} ms"
-                     f"\nTrimmed    {metrics['trimmedSamples']/metrics['processingRate']:.2f} s")
-            scratch=max((node.get("scratchSamples",0) for node in metrics["nodes"]),default=0)
-            if scratch:
-                text += f"  ·  Scratch {scratch*4/1024:.1f} KiB"
-            fft_frames=sum(n.get("fftForwardFrames",0)+n.get("fftInverseFrames",0) for n in metrics["nodes"])
-            if fft_frames:text+=f"\nFFT passes    {fft_frames}"
-            alignment=sum(n.get("wsolaComparisons",0) for n in metrics["nodes"])
-            if alignment:text+=f"\nWSOLA comparisons    {alignment:,}"
-            event_nodes=[n for n in metrics["nodes"] if n.get("eventSlices",0)]
-            if event_nodes:text+=f"\nEvent slices    {sum(n['eventSlices'] for n in event_nodes)}"
+            prediction=esp_budget.for_preview(metrics,trim=self.trim.get())
+            middle=prediction["scenarios"]["middle"]["ms"]
+            memory=prediction["bufferBytesTotal"]/2**20
+            text=(f"ESP model ~{middle:.0f} / {target:g} ms"
+                  f"  ·  {memory:.1f} MiB*"
+                  f"\nPC DSP {metrics['timingMs']['dsp']:.1f} ms  ·  Render {metrics['timingMs']['total']:.1f} ms"
+                  "\n*Uncalibrated scenario, not device peak")
+            self.budget_bar.configure(value=min(1,middle/target))
+            if middle>target:
+                self.timing.configure(foreground=WARN)
+                self.budget_bar.configure(style="Over.Horizontal.TProgressbar")
             if metrics.get("tailRequestedSamples",0):
-                text += f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
+                text+=f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
         self.timing.configure(text=text)
         # Only the first active node's map corresponds to the raw input
         # waveform (plus trim offset). Later nodes report counts but cannot
@@ -516,76 +627,115 @@ class Editor:
                 self.waves.input["events"]=[(metrics["trimFirst"]+k)/metrics["processingRate"] for k in boundaries[1:-1]]
         self.waves.output = ({"duration":metrics["outputSamples"]/metrics["outputRate"],
                               "envelope":metrics["outputEnvelope"]} if metrics else None)
-        self.waves.draw()
+        if redraw:self.waves.draw()
         self.export.configure(state="normal" if self.result else "disabled")
 
+    def guide_seconds(self):
+        return self.source_seconds if self.source_seconds is not None else self.bank.get("maxRecordingSeconds",8)
+
+    def toggle_range(self):
+        self.end_group()
+        self.show_inspector()
+        self.remember()
+
+    def position(self,key,value):
+        g=self.parameter_guides[key]
+        p,_,_,_,_,log=self.parameter_controls[key]
+        return model.slider_position(value,g.low,g.high,log)
+
+    def range_text(self,key,value):
+        g=self.parameter_guides[key]
+        if g.reason=="Chain exceeds output capacity":
+            return g.reason
+        if not g.restricted:
+            return ""
+        prefix="Outside guide · " if not g.low<=value<=g.high else "Guide "
+        return f"{prefix}{fmt(g.low)}–{fmt(g.high)}"
+
+    def update_range_label(self,key,value):
+        g=self.parameter_guides[key]
+        label=self.parameter_limits.get(key)
+        if label:
+            label.configure(text=self.range_text(key,value),
+                style="Warn.TLabel" if g.reason=="Chain exceeds output capacity" or not g.low<=value<=g.high else "Dim.TLabel")
+
     def show_inspector(self):
-        previous = self.refreshing
-        self.refreshing = True
-        self.parameter_controls = {}
-        self.parameter_limits = {}
-        self.fft_info = None
-        for widget in self.inspector.winfo_children():
-            widget.destroy()
-        self.refreshing = previous
+        previous=self.refreshing
+        self.refreshing=True
+        self.parameter_controls={}
+        self.parameter_limits={}
+        self.parameter_guides={}
+        self.slider_widgets={}
+        self.fft_info=None
+        for widget in self.inspector.winfo_children():widget.destroy()
+        self.inspector_scroll.canvas.yview_moveto(0)
         if self.node_id is None:
-            ttk.Label(self.inspector,text="Select an effect to edit it.",style="Dim.TLabel").pack(anchor="w")
+            ttk.Label(self.inspector,text="Select an effect",style="Dim.TLabel").pack(anchor="w",pady=8)
+            self.refreshing=previous
+            self.wire_transport(self.inspector)
             return
-        node = self.chain[self.node_id]
-        ttk.Label(self.inspector,text=title(node["type"]),font=(FONT,18,"bold"),
-                  style="Panel.TLabel").pack(anchor="w")
-        module = self.modules[node["type"]]
-        ttk.Label(self.inspector,text=module["category"].title()+("  ·  Bypassed" if node.get("bypass") else ""),
-                  style="Dim.TLabel").pack(anchor="w",pady=(1,10))
+        node=self.chain[self.node_id]
+        module=self.modules[node["type"]]
+        ttk.Label(self.inspector,text=title(node["type"]),font=(FONT,17,"bold"),style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(self.inspector,text=ui_logic.CATEGORY_NAMES.get(module["category"],module["category"].title())+
+                  ("  ·  Bypassed" if node.get("bypass") else ""),style="Dim.TLabel").pack(anchor="w",pady=(1,12))
         if not module["parameters"]:
-            ttk.Label(self.inspector,text="No adjustable parameters.",style="Dim.TLabel").pack(anchor="w")
+            ttk.Label(self.inspector,text="No adjustable parameters",style="Dim.TLabel").pack(anchor="w")
         for p in module["parameters"]:
-            key = p["id"]
-            lo,hi = model.bounds(p,self.button["processingSampleRate"],node)
-            log = p["unit"] in ("Hz","ms") and lo>0 and hi/lo>20
-            frame = ttk.Frame(self.inspector,style="Panel.TFrame")
-            frame.pack(fill="x",pady=(0,11))
-            row = ttk.Frame(frame,style="Panel.TFrame")
+            key=p["id"]
+            g=ui_logic.guided_range(p,self.bank,self.button_id,self.node_id,self.guide_seconds(),
+                                    full=self.full_range.get())
+            lo,hi=g.hard_low,g.hard_high
+            # Frequencies, long times and gain/drive benefit from perceptual spacing.
+            log=(not p.get("integer") and lo>=0 and
+                 ((p["unit"] in ("Hz","ms","s") and hi/max(lo,1)>8) or
+                  (lo>0 and key in ("drive","q","ratio","pitchRatio") and hi/lo>=4)))
+            frame=ttk.Frame(self.inspector,style="Panel.TFrame")
+            frame.pack(fill="x",pady=(0,12))
+            row=ttk.Frame(frame,style="Panel.TFrame")
             row.pack(fill="x")
             ttk.Label(row,text=LABELS.get(key,key),style="Panel.TLabel").pack(side="left")
-            ttk.Label(row,text=p["unit"],style="Dim.TLabel").pack(side="right",padx=(4,0))
-            value = tk.StringVar(value=fmt(node[key]))
-            entry = ttk.Entry(row,textvariable=value,width=9)
+            enabled=key in node.get("modulation",{})
+            value=tk.StringVar(value=fmt(node[key]))
+            entry=ttk.Entry(row,textvariable=value,width=9,justify="right")
             entry.pack(side="right")
             entry.bind("<Return>",lambda _,k=key,v=value:self.commit_entry(k,v))
             entry.bind("<FocusOut>",lambda _,k=key,v=value:self.commit_entry(k,v))
-            pos = tk.DoubleVar(value=model.slider_position(node[key],lo,hi,log))
-            slider = ttk.Scale(frame,from_=0,to=1,variable=pos,orient="horizontal")
-            slider.pack(fill="x",pady=(3,1))
-            self.parameter_controls[key] = (p,value,pos,lo,hi,log)
-            slider.configure(command=lambda x,k=key:self.slide(k,float(x)))
+            unit=p["unit"] if p["unit"]!="ratio" else ""
+            if unit:ttk.Label(row,text=unit,style="Dim.TLabel",font=(FONT,9)).pack(side="right",padx=(0,5))
+            pos=tk.DoubleVar(value=model.slider_position(node[key],g.low,g.high,log))
+            self.parameter_controls[key]=(p,value,pos,lo,hi,log)
+            self.parameter_guides[key]=g
+            slider=Slider(frame,pos,lambda x,k=key:self.slide(k,x),disabled=enabled or g.low==g.high)
+            slider.pack(fill="x",pady=(1,0))
+            self.slider_widgets[key]=slider
             slider.bind("<ButtonPress-1>",lambda _:self.end_group(),add="+")
             slider.bind("<ButtonRelease-1>",lambda _:self.end_group(),add="+")
-            limits = ttk.Frame(frame,style="Panel.TFrame")
-            limits.pack(fill="x")
-            ttk.Label(limits,text=fmt(lo),style="Dim.TLabel").pack(side="left")
-            max_label=ttk.Label(limits,text=fmt(hi),style="Dim.TLabel")
-            max_label.pack(side="right")
-            self.parameter_limits[key]=max_label
-            reset=ttk.Button(limits,text="Reset",padding=(4,0),
-                       command=lambda k=key:self.reset_param(k))
-            reset.pack(side="right",padx=10)
+            actions=ttk.Frame(frame,style="Panel.TFrame")
+            actions.pack(fill="x")
+            label=ttk.Label(actions,style="Dim.TLabel",font=(FONT,9))
+            label.pack(side="left")
+            self.parameter_limits[key]=label
+            self.update_range_label(key,node[key])
+            reset=ttk.Button(actions,text="Reset",style="Small.TButton",command=lambda k=key:self.reset_param(k))
+            reset.pack(side="right",padx=(4,0))
             if p.get("modulatable"):
-                enabled=key in node.get("modulation",{})
-                ttk.Button(limits,text="Mod ✓" if enabled else "Mod…",padding=(5,0),
+                ttk.Button(actions,text="Mod ✓" if enabled else "Mod…",style="Small.TButton",
                            command=lambda k=key:self.edit_mod(k)).pack(side="right")
                 if enabled:
-                    entry.configure(state="disabled");slider.configure(state="disabled");reset.configure(state="disabled")
-                    source=node["modulation"][key]["source"]
-                    ttk.Label(frame,text=f"Automated · {source}",style="Dim.TLabel").pack(anchor="w")
+                    entry.configure(state="disabled")
+                    reset.configure(state="disabled")
+                    ttk.Label(frame,text=f"Automated · {node['modulation'][key]['source']}",style="Dim.TLabel",font=(FONT,9)).pack(anchor="w")
             if key=="seed":
-                ttk.Button(limits,text="Reroll",padding=(4,0),
-                           command=self.reroll_seed).pack(side="right")
-
+                ttk.Button(actions,text="Reroll",style="Small.TButton",command=self.reroll_seed).pack(side="right")
         if module["category"]=="spectral" or node["type"]=="wsola":
             self.fft_info=ttk.Label(self.inspector,style="Dim.TLabel",wraplength=275)
             self.fft_info.pack(anchor="w",pady=(4,0))
             self.update_fft_info()
+        self.refreshing=previous
+        self.inspector_scroll.wire(self.inspector)
+        self.inspector_scroll.sync()
+        self.wire_transport(self.inspector)
 
     def update_fft_info(self):
         if self.fft_info is None or self.node_id is None:return
@@ -636,7 +786,7 @@ class Editor:
         except ValueError as err:
             self.status_text(str(err))
             var.set(fmt(node[key]))
-            pos.set(model.slider_position(node[key],lo,hi,log))
+            pos.set(self.position(key,node[key]))
             return False
         if value != node[key]:
             self.snapshot(group)
@@ -646,22 +796,32 @@ class Editor:
                 ip,iv,ipos,ilo,_,ilog=self.parameter_controls["index"]
                 _,ihi=model.bounds(ip,self.button["processingSampleRate"],node)
                 self.parameter_controls["index"]=(ip,iv,ipos,ilo,ihi,ilog)
-                self.parameter_limits["index"].configure(text=fmt(ihi))
+                self.parameter_guides["index"]=ui_logic.Range(ilo,ihi,ilo,ihi)
+                self.update_range_label("index",node["index"])
                 iv.set(fmt(node["index"]))
-                ipos.set(model.slider_position(node["index"],ilo,ihi,ilog))
-            self.invalidate()
+                ipos.set(self.position("index",node["index"]))
+                slider=self.slider_widgets["index"]
+                slider.disabled=ilo==ihi
+                slider.configure(takefocus=not slider.disabled)
+                slider.redraw()
+            self.invalidate(light=True)
             if key in ("windowMs","grainMs"):self.update_fft_info()
         var.set(fmt(node[key]))
-        pos.set(model.slider_position(node[key],lo,hi,log))
+        pos.set(self.position(key,node[key]))
+        self.update_range_label(key,node[key])
         return True
 
     def slide(self,key,position):
         if self.refreshing or key not in self.parameter_controls or self.node_id is None:
             return
         p,_,_,lo,hi,log = self.parameter_controls[key]
-        value = model.slider_value(position,lo,hi,log)
+        g=self.parameter_guides[key]
+        value = model.slider_value(position,g.low,g.high,log)
+        if key=="windowMs":
+            rate=self.button["processingSampleRate"]
+            value=1000*model.fft_window_samples(value,rate)/rate
         value = round(value) if p.get("integer") else float(fmt(value))
-        value = max(lo,min(hi,value))
+        value = max(g.low,min(g.high,value))
         self.set_parameter(key,value,(self.button_id,self.node_id,key))
 
     def commit_entry(self,key,expected=None):
@@ -713,13 +873,11 @@ class Editor:
             self.node_id=new
             self.show_inspector()
 
-    def rename(self,_=None):
-        if self.refreshing:
-            return
-        name=self.name.get().strip()
-        if name and name!=self.button["name"]:
+    def rename_dialog(self):
+        name=simpledialog.askstring("Rename preset","Name",initialvalue=self.button["name"],parent=self.root)
+        if name and name.strip() and name.strip()!=self.button["name"]:
             self.snapshot()
-            self.button["name"]=name
+            self.button["name"]=name.strip()
             self.refresh()
 
     def change_rate(self,_=None):
@@ -744,15 +902,77 @@ class Editor:
             if clipped:
                 self.status_text(f"Adjusted {clipped} frequency parameter(s) to fit new rate · Undo available")
 
-    def add(self):
-        if len(self.chain)>=model.MAX_NODES:
+    def menu(self,parent):
+        return tk.Menu(parent,tearoff=False,bg=SURFACE,fg=FG,activebackground=ACCENT,
+                       activeforeground="white",font=(FONT,10),borderwidth=1)
+
+    def make_chain_menu(self,insert_at,selected=None):
+        if self.chain_menu:
+            self.chain_menu.destroy()
+        menu=self.menu(self.root)
+        self.chain_menu=menu
+        # The categories themselves are the first level, not hidden under Add.
+        for category,kinds in ui_logic.effect_groups(self.modules,title):
+            sub=self.menu(menu)
+            for kind in kinds:
+                sub.add_command(label=title(kind),command=lambda k=kind,i=insert_at:self.add(k,i))
+            menu.add_cascade(label=category,menu=sub,state="normal" if len(self.chain)<model.MAX_NODES else "disabled")
+        if selected is not None:
+            node=self.chain[selected]
+            menu.add_separator()
+            menu.add_command(label="Enable" if node.get("bypass") else "Bypass",command=self.bypass)
+            menu.add_command(label="Duplicate",command=self.duplicate,
+                             state="normal" if len(self.chain)<model.MAX_NODES else "disabled")
+            menu.add_command(label="Move up",command=lambda:self.move(-1),state="normal" if selected>0 else "disabled")
+            menu.add_command(label="Move down",command=lambda:self.move(1),state="normal" if selected<len(self.chain)-1 else "disabled")
+            menu.add_separator()
+            menu.add_command(label="Delete",command=self.delete,accelerator="Del")
+        return menu
+
+    def post_chain_menu(self,x,y,selected=None):
+        # Right-clicked row is explicit: insert after that row; blank = append.
+        if selected is not None:
+            self.tree.selection_set(str(selected))
+            self.tree.focus(str(selected))
+            self.select_node()
+        elif self.tree.selection():
+            self.tree.selection_remove(*self.tree.selection())
+            self.select_node()
+        self.tree.focus_set()
+        menu=self.make_chain_menu(selected+1 if selected is not None else len(self.chain),selected)
+        try:
+            menu.tk_popup(x,y)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def context_menu(self,event):
+        row=self.tree.identify_row(event.y)
+        return self.post_chain_menu(event.x_root,event.y_root,int(row) if row else None)
+
+    def keyboard_menu(self,_=None):
+        return self.post_chain_menu(self.tree.winfo_rootx()+18,self.tree.winfo_rooty()+28,self.node_id)
+
+    def add_menu(self):
+        menu=self.make_chain_menu(self.node_id+1 if self.node_id is not None else len(self.chain))
+        try:
+            menu.tk_popup(self.add_button.winfo_rootx(),self.add_button.winfo_rooty()+self.add_button.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def more_menu(self):
+        return self.keyboard_menu()
+
+    def add(self,kind,insert_at=None):
+        if len(self.chain)>=model.MAX_NODES or kind not in self.modules:
             return
         self.snapshot()
         i=self.node_id+1 if self.node_id is not None else len(self.chain)
-        self.chain.insert(i,model.new_node(self.effect_ids[self.kind.current()],self.modules,
-                                          self.button["processingSampleRate"]))
+        if insert_at is not None:i=max(0,min(len(self.chain),insert_at))
+        self.chain.insert(i,model.new_node(kind,self.modules,self.button["processingSampleRate"]))
         self.node_id=i
         self.chain_changed()
+        self.tree.focus_set()
 
     def chain_changed(self):
         self.invalidate()
@@ -772,15 +992,47 @@ class Editor:
 
     def drag_start(self,event):
         row=self.tree.identify_row(event.y)
+        if row and self.tree.identify_column(event.x)=="#1":
+            self.tree.selection_set(row)
+            self.select_node()
+            self.bypass()
+            self.tree.focus_set()
+            return "break"
         self.drag_origin=(int(row),event.y) if row else None
+
+    def drag_motion(self,event):
+        if self.drag_origin and abs(event.y-self.drag_origin[1])>6:
+            self.tree.configure(cursor="fleur")
+            if event.y<24:self.tree.yview_scroll(-1,"units")
+            elif event.y>self.tree.winfo_height()-24:self.tree.yview_scroll(1,"units")
+            row=self.tree.identify_row(event.y)
+            bbox=self.tree.bbox(row) if row else ()
+            if bbox:
+                y=bbox[1]+(bbox[3] if event.y>bbox[1]+bbox[3]/2 else 0)
+            else:
+                last=self.tree.get_children()[-1] if self.tree.get_children() else None
+                last_box=self.tree.bbox(last) if last else ()
+                y=24 if event.y<24 or not last_box else last_box[1]+last_box[3]
+            self.drop_line.place(x=0,y=min(self.tree.winfo_height()-2,y),relwidth=1)
+            self.drop_line.lift()
+            return "break"
 
     def drag_end(self,event):
         origin=self.drag_origin
         self.drag_origin=None
+        self.tree.configure(cursor="")
+        self.drop_line.place_forget()
+        if not origin or abs(event.y-origin[1])<=6:
+            return
         row=self.tree.identify_row(event.y)
-        if origin and row and abs(event.y-origin[1])>9:
-            self.reorder(origin[0],int(row))
-            return "break"
+        bbox=self.tree.bbox(row) if row else ()
+        if not row and event.y<24:
+            target=ui_logic.drop_index(origin[0],0,False,len(self.chain))
+        else:
+            target=ui_logic.drop_index(origin[0],int(row) if row else None,
+                                       bool(bbox and event.y>bbox[1]+bbox[3]/2),len(self.chain))
+        if target is not None:self.reorder(origin[0],target)
+        return "break"
 
     def duplicate(self):
         if self.node_id is not None and len(self.chain)<model.MAX_NODES:
@@ -883,7 +1135,7 @@ class Editor:
             new_path=self.capture_path.with_name("new-recording.wav")
             recorder.buffer.write(new_path)
             os.replace(new_path,self.capture_path)
-            self.set_source(self.capture_path,"Microphone recording")
+            self.set_source(self.capture_path,"Microphone recording",seconds=recorder.buffer.seconds)
             if recorder.warning:
                 self.status_text(f"Captured with microphone warning: {recorder.warning}")
         except Exception as err:
@@ -944,18 +1196,20 @@ class Editor:
             self.status_text("Import cancelled · Previous audio retained")
             return
         previous = self.source
-        self.set_source(target,source.name,original=source)
+        self.set_source(target,source.name,original=source,seconds=result.seconds)
         if previous is not None and previous.parent == target.parent and previous.name.startswith("import-"):
             previous.unlink(missing_ok=True)
         if play_mode:
             self.audition(play_mode)
 
-    def set_source(self,path,label,original=None):
+    def set_source(self,path,label,original=None,seconds=None):
         self.source=path
+        self.source_seconds=seconds
         self.original_source=original
         self.input_view=None
         self.source_label.configure(text=label[:34])
         self.invalidate()
+        self.show_inspector()
 
     def auto_changed(self):
         if self.auto.get():
@@ -988,8 +1242,15 @@ class Editor:
             except RuntimeError:
                 pass
         self.playing=False
+        self.refresh_transport()
 
-    def invalidate(self):
+    def refresh_transport(self):
+        if hasattr(self,"dry_button"):
+            self.dry_button.configure(text="■ Pre-FX" if self.playing and self.last_mode=="dry" else "▶ Pre-FX")
+            self.wet_button.configure(text="■ Wet" if self.playing and self.last_mode=="wet" else "▶ Wet")
+
+    def invalidate(self,light=False):
+        redraw=not light or self.result is not None
         self.cancel_pending()
         self.cancel_job()
         self.stop_playback()
@@ -998,7 +1259,7 @@ class Editor:
             self.input_view=dict(self.input_view,trim=None)
         for folder in self.render_root.iterdir():
             shutil.rmtree(folder,ignore_errors=True)
-        self.refresh_info()
+        self.refresh_info(redraw=redraw)
         self.schedule()
 
     def schedule(self):
@@ -1012,6 +1273,10 @@ class Editor:
         self.start_render("wet" if self.replay.get() else None)
 
     def audition(self,mode):
+        if self.playing and self.last_mode==mode:
+            self.stop()
+            return
+        self.last_mode=mode
         if self.recorder is not None or self.import_job is not None:
             return
         if not self.source:
@@ -1089,6 +1354,8 @@ class Editor:
             import winsound
             winsound.PlaySound(str(self.result[mode]),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_NODEFAULT)
             self.playing=True
+            self.last_mode=mode
+            self.refresh_transport()
             self.status_text("Playing pre-effect audio" if mode=="dry" else "Playing wet audio")
             self.play_timer=self.root.after(max(1,round(n/m["outputRate"]*1000)),self.play_finished)
         except (RuntimeError,OSError) as err:
@@ -1097,15 +1364,43 @@ class Editor:
     def play_finished(self):
         self.play_timer=None
         self.playing=False
+        self.refresh_transport()
         self.status_text("Preview ready")
 
-    def space(self,event):
-        if isinstance(event.widget,(ttk.Entry,tk.Entry,ttk.Combobox,ttk.Button,ttk.Checkbutton)):
-            return
-        if self.playing or self.job is not None:
-            self.stop()
-        else:
-            self.audition("wet")
+    def release_space(self,_=None):
+        # Windows sends repeated KeyPress events while held; X11 can emit
+        # adjacent release/press pairs. An idle-deferred release handles both.
+        if self.space_release_job is not None:self.root.after_cancel(self.space_release_job)
+        self.space_release_job=self.root.after_idle(self.clear_space)
+        return "break"
+
+    def clear_space(self):
+        self.space_release_job=None
+        self.space_down=False
+
+    def check_focus(self):
+        if self.root.focus_displayof() is None:
+            self.space_down=False
+
+    def space(self,event=None):
+        if self.space_release_job is not None:
+            self.root.after_cancel(self.space_release_job)
+            self.space_release_job=None
+        if self.space_down:return "break"
+        self.space_down=True
+        action=ui_logic.play_action(has_source=bool(self.source),playing=self.playing,
+                   queued=self.play_when_ready is not None,recording=self.recorder is not None,
+                   importing=self.import_job is not None)
+        focused=self.root.focus_get()
+        if action=="play" and focused is not None and isinstance(focused,ttk.Entry):
+            # Commit the numeric edit so playback auditions the shown parameter.
+            for key,(_,var,*_) in list(self.parameter_controls.items()):
+                if str(focused.cget("textvariable"))==str(var):
+                    self.commit_entry(key,var)
+                    break
+        if action=="stop":self.stop()
+        elif action=="play":self.audition(self.last_mode)
+        else:self.status_text("Record or import audio to play")
         return "break"
 
     def stop(self):
@@ -1168,7 +1463,6 @@ class Editor:
         # Ctrl+S can run while a numeric field still holds keyboard focus.
         for key in list(self.parameter_controls):
             self.commit_entry(key)
-        self.rename()
         try:
             model.save_bank(path,self.bank,self.rates,self.modules)
         except (OSError,ValueError) as err:

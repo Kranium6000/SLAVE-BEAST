@@ -1,6 +1,6 @@
 # Windows releases
 
-The app distribution version is `windows/version.py` (0.12.2 currently).
+The app distribution version is `windows/version.py` (0.12.3 currently).
 The shared DSP engine remains 0.12. A package includes editor, renderer,
 PortAudio, SoundFile/libsndfile, NumPy, Python/Tk and factory banks. User banks and settings are never
 part of the installer directory. Initial package is unsigned.

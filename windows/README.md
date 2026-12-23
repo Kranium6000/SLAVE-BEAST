@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.12.2
+# SLAVE BEAST — Chain Editor 0.12.3
 
 Offline Windows editor. No ESP required.
 
@@ -96,8 +96,7 @@ is saved with the preset; Reroll changes it explicitly and supports Undo.
    and caches the current result. The same source is used across all six
    presets. Optional Replay after render automatically plays the new wet sound;
    off by default. **Pre-FX** and **Wet** audition the same prepared take with
-   or without the effect chain; Space toggles wet playback/stop when focus is
-   outside input controls. Compare source/wet min/max waveforms on a shared time
+   or without the effect chain; Space toggles the last audition mode (Wet by default) regardless of main-editor widget focus; when a background render is running it queues playback, and a second Space cancels queued playback. Modal dialogs retain their own text/navigation keys. Compare source/wet min/max waveforms on a shared time
    axis at fixed full scale. Shaded regions indicate auto-trim cuts.
 5. Export WAV saves the last successful wet audition. Save/Save As and Open
    manage schema-1 bank JSON. Recordings/previews are temporary and removed
@@ -135,3 +134,21 @@ WSOLA Time/Pitch and Phase Vocoder are available in the effect catalog. The insp
 ## Event slicing (0.12)
 
 Four event-based editing nodes are available under Sample. The timing panel reports slice count. Dashed amber input markers show actual detected boundaries when an event node is the first active effect. Later maps refer to their own node input. See [Event slicing](../docs/EVENT_SLICING.md).
+
+## Editor 0.12.3
+
+- Right-click an effect or empty chain region (or use **+ Add**) to browse
+  categorized effects. A row inserts after itself; empty space appends.
+  Right-click also exposes bypass, duplicate, move and delete. Click the
+  left dot to toggle bypass; drag between rows to reorder.
+- Inspector scrolls independently; parameter sliders have compact direct
+  controls. The default guided range uses the current take's pre-trim
+  duration (or the bank recording limit before importing) and the peak
+  intermediate dry output length of the chain. Practical limits also
+  reduce extreme Paulstretch and spectral freeze ranges and avoid inert
+  FFT/window or rate reduction values. This is not a hardware guarantee.
+  **Full range** restores the descriptor bounds; manually typing an exact
+  valid number works in either mode and does not silently clamp a saved bank.
+- DSP budget shows the existing uncalibrated middle ESP scenario projected
+  from the actual render counters, against the bank target, and host-style
+  buffer accounting. The estimate is not a measured ESP benchmark.

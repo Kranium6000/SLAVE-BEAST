@@ -2,7 +2,7 @@
 
 <img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
 
-**Chain Editor 0.12.2** — development snapshot, 2026-12-23.
+**Chain Editor 0.12.3** — development snapshot, 2026-12-23.
 
 ## Objective
 A standalone toy: press and hold any of six physical buttons, record mono audio,

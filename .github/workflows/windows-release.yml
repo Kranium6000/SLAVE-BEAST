@@ -32,6 +32,12 @@ jobs:
           name: windows-installer
           path: release/*-Setup-x64.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor-ui-snapshot
+          path: build/editor-ui.png
+          if-no-files-found: ignore
   publish:
     needs: build
     runs-on: ubuntu-latest

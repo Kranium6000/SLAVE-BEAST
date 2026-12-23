@@ -11,6 +11,8 @@ Run { cmake --build build --config Release --parallel }
 Run { ctest --test-dir build -C Release --output-on-failure }
 Run { python -m unittest discover -s tests -p test_updater.py }
 Run { python -m unittest discover -s tests -p test_audio_import.py }
+Run { python -m unittest discover -s tests -p test_ui_logic.py }
+Run { python tests/test_ui_smoke.py build/Release/slave-beast-render.exe }
 Run { python packaging/make-icon.py }
 Run { python -m PyInstaller --noconfirm --clean --onedir --windowed --name 'SLAVE BEAST' --icon 'build/slave-beast.ico' --add-data 'build/slave-beast.ico;assets' --add-data 'docs;docs' --collect-all _soundfile_data --copy-metadata soundfile --copy-metadata numpy --collect-all sounddevice --collect-all _sounddevice_data --hidden-import _cffi_backend windows/editor.py }
 Copy-Item 'build/Release/slave-beast-render.exe' 'dist/SLAVE BEAST/'

@@ -247,13 +247,18 @@ def slider_position(value, lo, hi, logarithmic=False):
     value = max(lo, min(hi, value))
     if logarithmic and lo > 0:
         return math.log(value / lo) / math.log(hi / lo)
+    if logarithmic and lo == 0:
+        return math.log1p(value) / math.log1p(hi)
     return (value - lo) / (hi - lo)
 
 
 def slider_value(position, lo, hi, logarithmic=False):
     position = max(0.0, min(1.0, position))
+    if lo==hi:return lo
     if logarithmic and lo > 0:
         return lo * math.exp(position * math.log(hi / lo))
+    if logarithmic and lo == 0:
+        return math.expm1(position*math.log1p(hi))
     return lo + position * (hi - lo)
 
 
