@@ -86,7 +86,15 @@ with tempfile.TemporaryDirectory() as tmp:
         root.geometry("960x660")
         root.update()
         assert app.tree.winfo_height()>60 and app.inspector_scroll.canvas.winfo_height()>60
-        assert app.wet_button.winfo_ismapped() and app.update_button.winfo_ismapped()
+        assert app.wet_button.winfo_ismapped() and app.update_button.winfo_ismapped(),(
+            root.geometry(),app.wet_button.winfo_ismapped(),app.update_button.winfo_ismapped())
+        # Save both sizes if the CI desktop is available.
+        try:
+            from PIL import ImageGrab
+            x,y=root.winfo_rootx(),root.winfo_rooty()
+            ImageGrab.grab(bbox=(x,y,x+root.winfo_width(),y+root.winfo_height())).save(root_dir/"build"/"editor-ui-small.png")
+        except Exception as exc:
+            print("Small screenshot unavailable:",exc)
         assert not errors,errors
         # Save a UI snapshot for human review if desktop capture is available.
         try:

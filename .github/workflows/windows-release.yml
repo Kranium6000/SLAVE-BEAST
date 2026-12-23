@@ -36,7 +36,7 @@ jobs:
         if: always()
         with:
           name: editor-ui-snapshot
-          path: build/editor-ui.png
+          path: build/editor-ui*.png
           if-no-files-found: ignore
   publish:
     needs: build
