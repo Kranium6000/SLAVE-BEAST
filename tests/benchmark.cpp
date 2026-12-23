@@ -1,0 +1,56 @@
+#include "engine.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+#include <cassert>
+using namespace soundbox;
+using Clock=std::chrono::steady_clock;
+template<class F> double median(F run,unsigned times=9){
+    std::vector<double> data;
+    for(unsigned i=0;i<times;++i)data.push_back(run());
+    std::sort(data.begin(),data.end());return data[data.size()/2];
+}
+double elapsed(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
+int main(){
+    for(const unsigned rate:{24000u,48000u}){
+        std::vector<float> input(rate*8),audio(rate*16),scratch(rate*16);
+        for(std::size_t i=0;i<input.size();++i)input[i]=.25f*std::sin(6.2831853f*230*i/rate);
+        const Effect chain[]={{Kind::Rate,.75f},{Kind::Ring,65,.8f},{Kind::Echo,180,.4f},{Kind::Reverse},{Kind::PeakEq,800,6,.7f},{Kind::WaveShape,3,.4f}};
+        const double ms=median([&]{
+            std::copy(input.begin(),input.end(),audio.begin());
+            Buffer x{audio.data(),input.size(),audio.size(),rate},s{scratch.data(),0,scratch.size(),rate};
+            const auto t=Clock::now();const auto rc=process(x,s,chain,6);const auto time=elapsed(t);
+            if(rc!=Status::Ok)std::abort();
+            return time;
+        });
+        std::cout<<"common chain "<<rate<<" Hz: "<<ms<<" ms\n";
+        // Per-node baseline and new nodes, independently with identical input.
+        std::size_t n=0;const auto* ds=descriptors(n);
+        for(std::size_t i=0;i<n;++i){
+            Effect e{ds[i].kind};float vals[3]={};
+            for(unsigned j=0;j<ds[i].parameterCount;++j){
+                const auto& p=ds[i].parameters[j];vals[j]=p.nyquistBound?std::min(p.initial,rate*.49f):p.initial;
+            }
+            e.a=vals[0];e.b=vals[1];e.c=vals[2];
+            std::cout<<"  "<<ds[i].id<<" "<<median([&]{
+                std::copy(input.begin(),input.end(),audio.begin());
+                Buffer x{audio.data(),input.size(),audio.size(),rate},s{scratch.data(),0,scratch.size(),rate};
+                const auto t=Clock::now();const auto rc=process(x,s,&e,1);const auto time=elapsed(t);
+                if(rc!=Status::Ok)std::abort();
+                return time;
+            },5)<<" ms\n";
+        }
+    }
+    std::vector<float> input(24000*8),output(48000*8);
+    for(std::size_t i=0;i<input.size();++i)input[i]=.25f*std::sin(6.2831853f*230*i/24000);
+    ResamplerWorkspace workspace{};
+    Buffer in{input.data(),input.size(),input.size(),24000},out{output.data(),0,output.size(),48000};
+    std::cout<<"SRC 24→48 kHz: "<<median([&]{
+        const auto t=Clock::now();const auto rc=resample(in,out,48000,workspace);const auto time=elapsed(t);
+        if(rc!=Status::Ok)std::abort();
+        return time;
+    })<<" ms\n";
+}

@@ -46,7 +46,7 @@ def read_output(path):
 
 def main():
     catalog = invoke("--list-json")
-    assert len(catalog["modules"]) == 17 and len(catalog["rates"]) == 6
+    assert len(catalog["modules"]) == 43 and len(catalog["rates"]) == 6
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         wav = d / "input.wav"
@@ -144,6 +144,17 @@ def main():
         assert "invalid parameter" in invoke(samples,d/"bad-edit.wav","--fx","slice:divisions=3,index=4",ok=False)
         assert "capacity exceeded" in invoke(samples,d/"bad-edit.wav","--no-trim","--max-output",.2,"--fx","repeat:passes=3",ok=False)
         assert not (d/"bad-edit.wav").exists()
+        # Every new module renders independently using metadata defaults.
+        for module in catalog["modules"][17:]:
+            p=invoke(samples,d/f"new-{module['id']}.wav","--rate",24000,"--output-rate",24000,
+                     "--no-trim","--fx",module["id"])
+            assert p["outputSamples"]>0 and p["nodes"][0]["id"]==module["id"]
+            assert p["nodes"][0]["scratchSamples"]>=0
+            assert p["scratchCapacitySamples"]==p["nodes"][0]["scratchSamples"]
+            if module["id"]=="reverb":
+                assert p["tailSamples"]==24000 and 0<p["scratchCapacitySamples"]<p["audioCapacitySamples"]
+            if module["id"]=="bitcrusher":
+                assert p["scratchCapacitySamples"]==0
         # Realistic 96 kHz float32 and 24-bit extensible, plus common PCM variants.
         for bits, floating, ext, sr in [(8,False,False,8000),(16,False,False,16000),(24,False,True,44100),
                                          (32,False,False,48000),(32,True,True,96000),(32,True,False,192000)]:

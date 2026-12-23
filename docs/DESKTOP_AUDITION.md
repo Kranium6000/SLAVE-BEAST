@@ -133,3 +133,12 @@ Integer parameters advertise `integer: true` in the native metadata.
 `sampleEdit: true` indicates renderer compatibility with editor 0.6. Open
 `docs/PRESET_SAMPLE_EDIT.json` for experimental chains. Repeat/Ping-pong
 output length is bounded by the existing max-output setting.
+
+## Expanded DSP (0.7)
+
+The live catalog contains 43 effects. `expandedDsp: true` identifies this
+renderer. Reverb, comb and diffusion use the shared tail window. Metrics now
+include per-node `scratchSamples` of reusable float scratch, not total RAM,
+plus `audioCapacitySamples` and `scratchCapacitySamples` allocated by the
+renderer. Dry-only chains without varispeed/delay workspaces allocate no scratch.
+See `docs/PRESET_EXPANDED_DSP.json` and `docs/DSP_CORE.md`.

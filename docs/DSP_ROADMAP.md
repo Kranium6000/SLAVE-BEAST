@@ -67,7 +67,7 @@ Random may be repeatable with explicit seed; no runaway feedback.
 ## Effects: staged development
 P0 best return on effort; P1 next after core; P2 optimization/measurement
 required; P3 exploratory. Every entry below is a target, not a shipped feature.
-Core 0.6 has seventeen initial effect types including fixed slice, repeat, stutter, shuffle and ping-pong, plus trim, effect tail, rate conversion, PCM adapters, metadata and cancellation hooks. Transient-based slicing and overlap crossfades remain planned. Next offline DSP stage is distortion (bitcrusher, rate reducer, wavefolder, rectifier); inspect the user's REAPER waveshaper reference when provided, including its license before any code reuse. The remaining effect families and hardware integration are planned.
+Core 0.7 has 43 initial effect types: fixed sample editing, distortion, filters, modulation, lightweight reverb, dynamics and utilities; shared tail, trim, optimized SRC, metadata and cancellation. See DSP_CORE.md for actual implemented IDs. Transient-based slicing and overlap crossfades, advanced granular, independent pitch/formant, FFT/spectral, analysis/modulation, additional variants and hardware are still planned. Inspect the user's REAPER waveshaper reference when provided, including its license before any code reuse.
 
 | Group | Planned nodes | Priority | Key acceptance checks |
 |---|---|---|---|

@@ -16,7 +16,7 @@ import capture
 renderer = str(Path(sys.argv[1]).resolve())
 rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-assert len(bank["buttons"]) == 6 and len(modules) == 17
+assert len(bank["buttons"]) == 6 and len(modules) == 43
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
 for log in (True, False):
@@ -95,4 +95,10 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(model.render_command(renderer,experiments,i,source,wet,m,dry=dry),check=True,capture_output=True)
         data=json.loads(m.read_text())
         assert data["outputSamples"]>0 and data["outputEnvelope"]
-print("Editor model and both six-preset banks passed")
+    expanded=model.read_bank(model.ROOT/"docs"/"PRESET_EXPANDED_DSP.json",rates,modules)
+    for i in range(6):
+        wet,dry,m=folder/f"expanded-{i}.wav",folder/f"expanded-{i}-dry.wav",folder/f"expanded-{i}.json"
+        subprocess.run(model.render_command(renderer,expanded,i,source,wet,m,dry=dry),check=True,capture_output=True)
+        data=json.loads(m.read_text())
+        assert data["outputSamples"]>0 and data["outputEnvelope"]
+print("Editor model and all three six-preset banks passed")

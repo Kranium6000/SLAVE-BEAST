@@ -51,7 +51,7 @@ void core(){
 }
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==17);
+    assert(n==43);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
@@ -212,12 +212,82 @@ void sample_edit_tests(unsigned rate){
     TailResult tr{};
     assert(process(tail.audio,noScratch,combo,2,{},{},&tr)==Status::Ok&&tr.paddedSamples==rate/2&&tail.audio.count==2*rate);
 }
+void expanded_tests(unsigned rate){
+    std::size_t count=0;const auto* ds=descriptors(count);
+    // Exercise every new module at default and both parameter extremes.
+    for(std::size_t k=17;k<count;++k){
+        const auto& d=ds[k];
+        for(int variant=-1;variant<=static_cast<int>(2*d.parameterCount);++variant){
+            float p[3]={};
+            for(unsigned j=0;j<d.parameterCount;++j){
+                const auto& param=d.parameters[j];
+                const float hi=param.nyquistBound?std::min(param.maximum,rate*.49f):param.maximum;
+                p[j]=std::min(param.initial,hi);
+                if(variant>=0&&static_cast<unsigned>(variant/2)==j)
+                    p[j]=(variant&1)?hi:param.minimum;
+            }
+            const Effect e{d.kind,p[0],p[1],p[2]};
+            Fixture f(rate,rate/5,rate*3);
+            tone(f.audio,440,.25f);
+            TailResult tail{};
+            assert(workspace_samples(e,rate)<=f.scratch.capacity);
+            assert(process(f.audio,f.scratch,&e,1,{},{},&tail)==Status::Ok);
+            assert(f.audio.count<=f.audio.capacity&&f.audio.count>=rate/5);
+            for(std::size_t i=0;i<f.audio.count;++i)assert(std::isfinite(f.samples[i]));
+        }
+    }
+    const Effect rv{Kind::Reverb,1,1.2f,1},comb{Kind::Comb,10,.5f,1};
+    Fixture impulse(rate,rate/10,rate*2);impulse.samples[0]=.5f;
+    TailResult tail;
+    assert(process(impulse.audio,impulse.scratch,&rv,1,{},{},&tail)==Status::Ok);
+    assert(tail.paddedSamples==rate&&impulse.audio.count==rate+rate/10);
+    assert(rms(impulse.audio,rate/10,rate/2)>1e-6f&&impulse.samples[impulse.audio.count-1]==0);
+    Fixture shortWork(rate,rate/10,rate*2);shortWork.samples[0]=.5f;
+    Buffer tiny{shortWork.work.data(),0,1,rate};
+    const Effect needsScratch[]={{Kind::Gain,2},rv};
+    assert(process(shortWork.audio,tiny,needsScratch,2)==Status::CapacityExceeded&&shortWork.samples[0]==.5f);
+    Fixture delays(rate,rate/10,rate*2);delays.samples[0]=.5f;
+    assert(process(delays.audio,delays.scratch,&comb,1)==Status::Ok);
+    assert(delays.samples[rate/100]>.49f&&delays.samples[rate/50]>.24f);
+    Fixture notch(rate,rate,rate);
+    tone(notch.audio,1000,.25f);const Effect nf{Kind::Notch,1000,3};
+    assert(process(notch.audio,notch.scratch,&nf,1)==Status::Ok);
+    assert(rms(notch.audio,rate/2)<.002f);
+    Fixture bp(rate,rate,rate);tone(bp.audio,1000,.25f);
+    const Effect bpf{Kind::Bandpass,1000,3};
+    assert(process(bp.audio,bp.scratch,&bpf,1)==Status::Ok);
+    assert(std::abs(rms(bp.audio,rate/2)-.25f/std::sqrt(2.f))<.003f);
+    Fixture dc(rate,rate,rate);std::fill(dc.samples.begin(),dc.samples.end(),.5f);
+    const Effect dcblock{Kind::DCBlock,20};
+    assert(process(dc.audio,dc.scratch,&dcblock,1)==Status::Ok&&rms(dc.audio,rate/2)<1e-4f);
+    Fixture limited(rate,rate,rate);tone(limited.audio,330,1.f);
+    const Effect limiter{Kind::Limiter,-6,50};
+    assert(process(limited.audio,limited.scratch,&limiter,1)==Status::Ok);
+    for(auto x:limited.samples)assert(std::abs(x)<.502f);
+    Fixture hold(rate,8,8);for(unsigned i=0;i<8;++i)hold.samples[i]=float(i)/8;
+    const Effect reduce{Kind::RateReduce,rate/4.f,1};
+    assert(process(hold.audio,hold.scratch,&reduce,1)==Status::Ok);
+    for(unsigned i=0;i<8;++i)assert(hold.samples[i]==(i<4?0.f:.5f));
+    Fixture silence(rate,rate/10,rate/10);
+    const Effect even{Kind::Chebyshev,4,1,1};
+    assert(process(silence.audio,silence.scratch,&even,1)==Status::Ok);
+    for(auto x:silence.samples)assert(x==0);
+    // Fused finite checks still detect overflow immediately rather than passing it on.
+    Fixture overflow(rate,1,1);overflow.samples[0]=std::numeric_limits<float>::max();
+    const Effect gain{Kind::Gain,4};
+    assert(process(overflow.audio,overflow.scratch,&gain,1)==Status::NonFinite);
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
     Fixture target(24000,0,48000);
     assert(resample(source.audio,target.audio,24000,workspace)==Status::Ok);
     assert(target.audio.count==24000&&target.audio.rate==24000);
+    Fixture cold(24000,0,48000);ResamplerWorkspace fresh{};
+    assert(resample(source.audio,cold.audio,24000,fresh)==Status::Ok);
+    assert(std::equal(target.samples.begin(),target.samples.begin()+24000,cold.samples.begin()));
+    assert(resample(source.audio,target.audio,24000,workspace)==Status::Ok);
+    assert(std::equal(target.samples.begin(),target.samples.begin()+24000,cold.samples.begin()));
     assert(std::abs(rms(target.audio,1000,23000)/rms(source.audio,2000,46000)-1)<0.02f);
     // A frequency above target Nyquist must not become an audible alias.
     tone(source.audio,18000);
@@ -265,7 +335,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();conversion();hooks_test();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);}
-    std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);}
+    std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

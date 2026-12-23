@@ -76,7 +76,7 @@ Effect effect(const std::string& spec){
     return {d->kind,p[0],p[1],p[2],bypass};
 }
 void help(){
-    std::cout<<"SLAVE BEAST desktop render 0.6\n"
+    std::cout<<"SLAVE BEAST desktop render 0.7\n"
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
@@ -96,7 +96,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.6\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.7\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -162,6 +162,7 @@ struct Metrics {
     double previewMs=0;
     std::size_t drySamples=0;
     TailResult tail{};
+    std::size_t audioCapacitySamples=0,scratchCapacitySamples=0;
 };
 void on_node(void* p,const NodeMetrics& m){
     // reserve max chain size before calling process, so callback does not allocate.
@@ -173,11 +174,12 @@ std::size_t count_at(std::size_t n,unsigned source,unsigned dest){
 float peak(const Buffer& b){float p=0;for(std::size_t i=0;i<b.count;++i)p=std::max(p,std::abs(b.data[i]));return p;}
 void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
     out.imbue(std::locale::classic());out<<std::setprecision(9)
-       <<"{\n  \"version\": \"0.6\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
+       <<"{\n  \"version\": \"0.7\",\n  \"platform\": \"host\",\n  \"deviceBenchmark\": false,\n"
        <<"  \"sourceRate\": "<<m.sourceRate<<",\n  \"sourceChannels\": "<<m.sourceChannels<<",\n  \"sourceSamples\": "<<m.sourceSamples
        <<",\n  \"processingRate\": "<<c.rate<<",\n  \"outputRate\": "<<c.outRate<<",\n  \"preparedSamples\": "<<m.preparedSamples
        <<",\n  \"trimFirst\": "<<m.trimFirst<<",\n  \"trimLast\": "<<m.trimLast<<",\n  \"trimmedSamples\": "<<m.trimmedSamples
        <<",\n  \"trimThreshold\": "<<m.trimThreshold<<",\n  \"renderedSamples\": "<<m.renderedSamples<<",\n  \"outputSamples\": "<<m.outputSamples
+       <<",\n  \"audioCapacitySamples\": "<<m.audioCapacitySamples<<",\n  \"scratchCapacitySamples\": "<<m.scratchCapacitySamples
        <<",\n  \"tailRequestedSamples\": "<<m.tail.requestedSamples<<",\n  \"tailSamples\": "<<m.tail.paddedSamples<<",\n  \"tailFadeSamples\": "<<m.tail.fadeSamples
        <<",\n  \"peakBeforeLimit\": "<<m.peakBeforeLimit<<",\n  \"peakAfterLimit\": "<<m.peakAfterLimit
        <<",\n  \"timingMs\": {\"import\":"<<m.importMs<<",\"inputSrc\":"<<m.inputSrcMs<<",\"trim\":"<<m.trimMs<<",\"dsp\":"<<m.dspMs
@@ -186,7 +188,7 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
         if(!first)out<<',';
         first=false;
         out<<"{\"index\":"<<n.index<<",\"id\":\""<<name(n.kind)<<"\",\"inputSamples\":"<<n.inputSamples
-           <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<'}';
+           <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<'}';
     }
     out<<"]";
     if(!c.dry.empty()){
@@ -207,7 +209,17 @@ int render(const Settings& c){
     if(!c.dry.empty()){start=clock_us(nullptr);m.inputEnvelope=envelope(source.mono.data(),source.mono.size());m.previewMs+=elapsed(start);}
     const auto cap=static_cast<std::size_t>(std::floor(c.maxOutput*c.rate));
     if(!cap)throw std::runtime_error("Output limit too short");
-    std::vector<float> audio(cap),scratch(cap);
+    // Do not zero an entire second audio buffer for chains that do not need it.
+    // Varispeed may copy a full intermediate take; short delay nodes only need
+    // their bounded ring storage, shared by every serial node.
+    std::size_t scratchCap=0;
+    for(const auto& e:c.chain){
+        if(e.bypass)continue;
+        if(e.kind==Kind::Rate&&e.a!=1) scratchCap=std::max(scratchCap,cap);
+        else scratchCap=std::max(scratchCap,workspace_samples(e,c.rate));
+    }
+    m.audioCapacitySamples=cap;m.scratchCapacitySamples=scratchCap;
+    std::vector<float> audio(cap),scratch(scratchCap);
     Buffer working{audio.data(),0,audio.size(),c.rate},work{scratch.data(),0,scratch.size(),c.rate};
     auto kernel=std::make_unique<ResamplerWorkspace>();start=clock_us(nullptr);
     if(!source.mono.empty()){

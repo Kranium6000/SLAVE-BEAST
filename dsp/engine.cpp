@@ -24,7 +24,33 @@ constexpr Descriptor registry[] = {
     {Kind::Stutter,"stutter","sample",1,3,{{"sliceMs","ms",5,1000,90,false},{"repeats","",1,16,3,false,true},{"fadeMs","ms",0,20,3,false}},false,true},
     {Kind::Slice,"slice","sample",1,3,{{"divisions","",1,32,4,false,true},{"index","",1,32,1,false,true},{"fadeMs","ms",0,20,3,false}},true,true},
     {Kind::Shuffle,"shuffle","sample",1,3,{{"sliceMs","ms",5,1000,120,false},{"seed","",1,65535,1,false,true},{"fadeMs","ms",0,20,3,false}},false,true},
-    {Kind::PingPong,"pingPong","sample",1,3,{{"passes","",1,8,2,false,true},{"decay","ratio",0,1,1,false},{"fadeMs","ms",0,20,3,false}},true,true}
+    {Kind::PingPong,"pingPong","sample",1,3,{{"passes","",1,8,2,false,true},{"decay","ratio",0,1,1,false},{"fadeMs","ms",0,20,3,false}},true,true},
+    {Kind::HardClip,"hardClip","distortion",1,2,{{"drive","x",1,20,4,false},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::Bitcrusher,"bitcrusher","distortion",1,3,{{"bits","",1,16,6,false,true},{"drive","x",1,8,1,false},{"mix","ratio",0,1,1,false}},false,false},
+    {Kind::RateReduce,"rateReduce","distortion",1,2,{{"targetHz","Hz",50,48000,3000,false},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::Wavefolder,"wavefolder","distortion",1,3,{{"drive","x",1,16,3,false},{"bias","linear",-1,1,0,false},{"mix","ratio",0,1,1,false}},false,false},
+    {Kind::Rectifier,"rectifier","distortion",1,2,{{"fullWave","ratio",0,1,1,false},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::Slew,"slew","distortion",1,2,{{"riseMs","ms",0.05f,50,1,false},{"mix","ratio",0,1,1,false},unused},false,false},
+    {Kind::Chebyshev,"chebyshev","distortion",1,3,{{"order","",2,5,3,false,true},{"drive","x",1,4,1,false},{"mix","ratio",0,1,0.5f,false}},false,false},
+    {Kind::Bias,"bias","utility",1,1,{{"offset","linear",-1,1,0,false},unused,unused},false,false},
+    {Kind::Bandpass,"bandpass","filter",1,2,{{"frequencyHz","Hz",20,20000,1000,true},{"q","",0.1f,12,2,false},unused},false,false},
+    {Kind::Notch,"notch","filter",1,2,{{"frequencyHz","Hz",20,20000,1000,true},{"q","",0.1f,12,2,false},unused},false,false},
+    {Kind::LowShelf,"lowShelf","filter",1,2,{{"frequencyHz","Hz",20,20000,300,true},{"gainDb","dB",-24,24,6,false},unused},false,false},
+    {Kind::HighShelf,"highShelf","filter",1,2,{{"frequencyHz","Hz",20,20000,2000,true},{"gainDb","dB",-24,24,6,false},unused},false,false},
+    {Kind::DCBlock,"dcBlock","utility",1,1,{{"frequencyHz","Hz",5,100,20,true},unused,unused},false,false},
+    {Kind::Tremolo,"tremolo","modulation",1,2,{{"frequencyHz","Hz",0.1f,40,8,false},{"depth","ratio",0,1,0.8f,false},unused},false,false},
+    {Kind::Chorus,"chorus","modulation",1,3,{{"frequencyHz","Hz",0.1f,10,0.8f,false},{"depthMs","ms",0,10,4,false},{"mix","ratio",0,1,0.5f,false}},false,false},
+    {Kind::Vibrato,"vibrato","modulation",1,3,{{"frequencyHz","Hz",0.1f,15,5,false},{"depthMs","ms",0,10,3,false},{"mix","ratio",0,1,1,false}},false,false},
+    {Kind::Flanger,"flanger","modulation",1,3,{{"frequencyHz","Hz",0.1f,10,0.5f,false},{"depthMs","ms",0,5,2,false},{"feedback","ratio",-0.8f,0.8f,0.5f,false}},false,false},
+    {Kind::Phaser,"phaser","modulation",1,3,{{"frequencyHz","Hz",0.1f,10,0.5f,false},{"depth","ratio",0,1,0.9f,false},{"mix","ratio",0,1,0.5f,false}},false,false},
+    {Kind::Comb,"comb","filter",1,3,{{"delayMs","ms",1,100,8,false},{"feedback","ratio",-0.85f,0.85f,0.7f,false},{"mix","ratio",0,1,0.5f,false}},true,false},
+    {Kind::Diffusion,"diffusion","reverb",1,3,{{"delayMs","ms",1,100,23,false},{"coefficient","ratio",-0.85f,0.85f,0.65f,false},{"mix","ratio",0,1,1,false}},true,false},
+    {Kind::Reverb,"reverb","reverb",1,3,{{"size","x",0.5f,2,1,false},{"decaySeconds","s",0.1f,4,1.2f,false},{"mix","ratio",0,1,0.35f,false}},true,false},
+    {Kind::Gate,"gate","dynamics",1,3,{{"thresholdDb","dB",-70,0,-36,false},{"attackMs","ms",0.1f,100,3,false},{"releaseMs","ms",1,500,80,false}},false,false},
+    {Kind::Compressor,"compressor","dynamics",1,3,{{"thresholdDb","dB",-60,0,-18,false},{"ratio","x",1,20,4,false},{"releaseMs","ms",5,500,80,false}},false,false},
+    {Kind::Limiter,"limiter","dynamics",1,2,{{"thresholdDb","dB",-40,0,-6,false},{"releaseMs","ms",5,500,60,false},unused},false,false},
+    {Kind::Transient,"transient","dynamics",1,3,{{"amount","ratio",-1,1,0.5f,false},{"attackMs","ms",0.1f,20,2,false},{"releaseMs","ms",5,200,30,false}},false,false},
+    {Kind::Fade,"fade","utility",1,2,{{"fadeInMs","ms",0,1000,10,false},{"fadeOutMs","ms",0,1000,100,false},unused},false,true}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -71,26 +97,144 @@ uint32_t random_next(uint32_t& state) noexcept {
     // Explicit deterministic unsigned arithmetic, identical on desktop/ESP.
     state^=state<<13;state^=state>>17;state^=state<<5;return state;
 }
+// Fused cancellable sample map: validate written samples in the same pass.
+template<class F> Status transform(Buffer& x,const Hooks& h,F&& f) noexcept {
+    for(std::size_t i=0;i<x.count;++i){
+        if(checkpoint(h,i))return Status::Cancelled;
+        const float v=f(x.data[i],i);
+        if(!std::isfinite(v))return Status::NonFinite;
+        x.data[i]=v;
+    }
+    return Status::Ok;
+}
+float wet_mix(float dry,float wet,float mix) noexcept {
+    return (1.f-mix)*dry+mix*wet;
+}
+float db_amp(float db) noexcept {return std::pow(10.f,db*.05f);}
+float smooth_coeff(float ms,unsigned rate) noexcept {return std::exp(-1000.f/(ms*rate));}
+struct Oscillator {
+    float sn=0,cs=1,ds,dc;
+    unsigned tick=0;
+    Oscillator(float hz,unsigned rate):ds(std::sin(2*pi*hz/rate)),dc(std::cos(2*pi*hz/rate)){}
+    float next() noexcept {
+        const float out=sn,next=sn*dc+cs*ds;
+        cs=cs*dc-sn*ds;sn=next;
+        if((++tick&1023u)==0){const float length=std::hypot(sn,cs);if(length>0){sn/=length;cs/=length;}}
+        return out;
+    }
+};
+struct Biquad {
+    float b0=1,b1=0,b2=0,a1=0,a2=0,z1=0,z2=0;
+    float run(float in) noexcept {
+        const float out=b0*in+z1;
+        z1=b1*in-a1*out+z2;z2=b2*in-a2*out;
+        return out;
+    }
+};
+Biquad make_biquad(Effect e,unsigned rate) noexcept {
+    const float w=2*pi*e.a/rate,co=std::cos(w),si=std::sin(w);
+    float b0=1,b1=0,b2=0,a0=1,a1=0,a2=0;
+    if(e.kind==Kind::PeakEq){
+        const float A=std::pow(10.f,e.b/40.f),alpha=si/(2*e.c);
+        b0=1+alpha*A;b1=-2*co;b2=1-alpha*A;
+        a0=1+alpha/A;a1=b1;a2=1-alpha/A;
+    }else if(e.kind==Kind::Bandpass||e.kind==Kind::Notch){
+        const float alpha=si/(2*e.b);
+        if(e.kind==Kind::Bandpass){b0=alpha;b1=0;b2=-alpha;}
+        else{b0=1;b1=-2*co;b2=1;}
+        a0=1+alpha;a1=-2*co;a2=1-alpha;
+    }else{
+        // RBJ shelf, slope S=1. Coefficients computed once, not per sample.
+        const float A=std::pow(10.f,e.b/40.f),t=std::sqrt(2*A)*si;
+        if(e.kind==Kind::LowShelf){
+            b0=A*((A+1)-(A-1)*co+t);b1=2*A*((A-1)-(A+1)*co);b2=A*((A+1)-(A-1)*co-t);
+            a0=(A+1)+(A-1)*co+t;a1=-2*((A-1)+(A+1)*co);a2=(A+1)+(A-1)*co-t;
+        }else{
+            b0=A*((A+1)+(A-1)*co+t);b1=-2*A*((A-1)+(A+1)*co);b2=A*((A+1)+(A-1)*co-t);
+            a0=(A+1)-(A-1)*co+t;a1=2*((A-1)-(A+1)*co);a2=(A+1)-(A-1)*co-t;
+        }
+    }
+    const float inv=1.f/a0;
+    return {b0*inv,b1*inv,b2*inv,a1*inv,a2*inv,0,0};
+}
+struct DelayLine {
+    float* data=nullptr;std::size_t size=0,pos=0;
+    float delayed() const noexcept {return data[pos];}
+    float read(float delay) const noexcept {
+        const auto whole=static_cast<std::size_t>(delay);
+        const auto j=pos>=whole?pos-whole:size+pos-whole;
+        const auto k=j?j-1:size-1;
+        const float frac=delay-static_cast<float>(whole);
+        return (1-frac)*data[j]+frac*data[k];
+    }
+    void push(float v) noexcept {data[pos]=v;if(++pos==size)pos=0;}
+    float comb(float in,float feedback) noexcept {const float out=delayed();push(in+feedback*out);return out;}
+    float allpass(float in,float g) noexcept {const float out=delayed()-g*in;push(in+g*out);return out;}
+};
+constexpr float reverb_delays[]={29.7f,37.1f,41.1f,43.7f,5.0f,1.7f};
+float mod_base(Effect e) noexcept {
+    return e.kind==Kind::Chorus?15.f:(e.kind==Kind::Vibrato?e.b+1.f:e.b+.25f);
+}
+std::size_t local_workspace(Effect e,unsigned rate) noexcept {
+    switch(e.kind){
+    case Kind::Chorus:case Kind::Vibrato:case Kind::Flanger:
+        if(e.kind!=Kind::Flanger&&e.c==0)return 0;
+        return samples_ms(mod_base(e)+e.b,rate)+3;
+    case Kind::Comb:case Kind::Diffusion:
+        return e.c==0?0:std::max<std::size_t>(1,samples_ms(e.a,rate));
+    case Kind::Reverb: {
+        if(e.c==0)return 0;
+        std::size_t size=0;for(float ms:reverb_delays)size+=std::max<std::size_t>(1,samples_ms(ms*e.a,rate));
+        return size;
+    }
+    default:return 0;
+    }
+}
+bool has_tail(Effect e) noexcept {
+    return (e.kind==Kind::Echo&&e.b!=0)||(e.kind==Kind::Comb&&e.c!=0)||
+           (e.kind==Kind::Diffusion&&e.c!=0)||(e.kind==Kind::Reverb&&e.c!=0);
+}
+bool already_finite(Kind k) noexcept {
+    // All map-based nodes check their output in-line. Permutations/copies,
+    // bounded fades and multiply-by-decay cannot introduce non-finite values.
+    switch(k){
+    case Kind::Gain:case Kind::Ring:case Kind::Echo:case Kind::Rate:
+    case Kind::Lowpass:case Kind::Highpass:case Kind::Allpass:case Kind::PeakEq:
+    case Kind::WaveShape:case Kind::Normalize:case Kind::Reverse:case Kind::Crop:
+    case Kind::Repeat:case Kind::PingPong:case Kind::Stutter:case Kind::Slice:case Kind::Shuffle:
+    case Kind::HardClip:case Kind::Bitcrusher:case Kind::RateReduce:case Kind::Wavefolder:
+    case Kind::Rectifier:case Kind::Slew:case Kind::Chebyshev:case Kind::Bias:
+    case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf:case Kind::DCBlock:
+    case Kind::Tremolo:case Kind::Chorus:case Kind::Vibrato:case Kind::Flanger:case Kind::Phaser:
+    case Kind::Comb:case Kind::Diffusion:case Kind::Reverb:case Kind::Gate:case Kind::Compressor:
+    case Kind::Limiter:case Kind::Transient:case Kind::Fade:return true;
+    }
+    return false;
+}
 Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
     auto* a=x.data; const auto rate=x.rate; const std::size_t n=x.count;
     switch(e.kind) {
     case Kind::Gain:
-        for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]*=e.a;} break;
+        if(e.a==1)break;
+        return transform(x,h,[&](float v,std::size_t){return v*e.a;});
     case Kind::Reverse:
         for(std::size_t i=0;i<n/2;++i){if(checkpoint(h,i)) return Status::Cancelled; std::swap(a[i],a[n-1-i]);} break;
-    case Kind::Ring: {
-        float sn=0,cs=1;
-        const float step=2*pi*e.a/rate, ds=std::sin(step), dc=std::cos(step);
-        for(std::size_t i=0;i<n;++i){
-            if(checkpoint(h,i)) return Status::Cancelled;
-            a[i]*=(1-e.b)+e.b*sn;
-            const float next=sn*dc+cs*ds; cs=cs*dc-sn*ds; sn=next;
-            if((i&1023)==1023){const float norm=std::hypot(sn,cs); if(norm>0){sn/=norm;cs/=norm;}}
-        } break;
+    case Kind::Ring:
+    case Kind::Tremolo: {
+        if(e.b==0)break;
+        Oscillator osc(e.a,rate);
+        const bool ring=e.kind==Kind::Ring;
+        return transform(x,h,[&](float v,std::size_t){
+            const auto o=osc.next();return v*((1-e.b)+e.b*(ring?o:(o+1.f)*.5f));
+        });
     }
     case Kind::Echo: {
+        if(e.b==0)break;
         const auto delay=std::max<std::size_t>(1,samples_ms(e.a,rate));
-        for(std::size_t i=delay;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]+=e.b*a[i-delay];} break;
+        for(std::size_t i=delay;i<n;++i){
+            if(checkpoint(h,i))return Status::Cancelled;
+            const auto v=a[i]+e.b*a[i-delay];if(!std::isfinite(v))return Status::NonFinite;a[i]=v;
+        } break;
     }
     case Kind::Rate: {
         if(!n || e.a==1) break;
@@ -103,7 +247,9 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             const float p=std::min(static_cast<float>(i)*e.a,static_cast<float>(n-1));
             const auto k=static_cast<std::size_t>(p);
             const auto l=std::min(k+1,n-1);
-            a[i]=s.data[k]+(p-static_cast<float>(k))*(s.data[l]-s.data[k]);
+            const auto v=s.data[k]+(p-static_cast<float>(k))*(s.data[l]-s.data[k]);
+            if(!std::isfinite(v))return Status::NonFinite;
+            a[i]=v;
         } break;
     }
     case Kind::Crop: {
@@ -112,42 +258,31 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
         for(std::size_t i=0;i<x.count;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]=a[first+i];} break;
     }
     case Kind::Lowpass:
-    case Kind::Highpass: {
-        // One-pole filter, matched exponential pole; deterministic reset per take.
-        const float pole=std::exp(-2*pi*e.a/rate); float z=0;
-        for(std::size_t i=0;i<n;++i){
-            if(checkpoint(h,i)) return Status::Cancelled;
-            const float in=a[i]; z+=(1-pole)*(in-z);
-            a[i]=e.kind==Kind::Lowpass ? z : in-z;
-        } break;
+    case Kind::Highpass:
+    case Kind::DCBlock: {
+        const float pole=std::exp(-2*pi*e.a/rate);float z=0;
+        const bool low=e.kind==Kind::Lowpass;
+        return transform(x,h,[&](float in,std::size_t){z+=(1-pole)*(in-z);return low?z:in-z;});
     }
     case Kind::Allpass: {
+        if(e.b==0)break;
         float previousIn=0,previousOut=0;
-        for(std::size_t i=0;i<n;++i){
-            if(checkpoint(h,i)) return Status::Cancelled;
-            const float in=a[i],out=e.a*in+previousIn-e.a*previousOut;
-            previousIn=in; previousOut=out; a[i]=in+(out-in)*e.b;
-        } break;
+        return transform(x,h,[&](float in,std::size_t){
+            const float out=e.a*in+previousIn-e.a*previousOut;
+            previousIn=in;previousOut=out;return wet_mix(in,out,e.b);
+        });
     }
-    case Kind::PeakEq: {
-        const float A=std::pow(10.f,e.b/40.f),w=2*pi*e.a/rate,alpha=std::sin(w)/(2*e.c);
-        const float scale=1/(1+alpha/A);
-        const float b0=(1+alpha*A)*scale,b1=-2*std::cos(w)*scale,b2=(1-alpha*A)*scale;
-        const float a1=b1,a2=(1-alpha/A)*scale;
-        float z1=0,z2=0;
-        for(std::size_t i=0;i<n;++i){
-            if(checkpoint(h,i)) return Status::Cancelled;
-            const float in=a[i],out=b0*in+z1; z1=b1*in-a1*out+z2; z2=b2*in-a2*out; a[i]=out;
-        } break;
+    case Kind::PeakEq:case Kind::Bandpass:case Kind::Notch:case Kind::LowShelf:case Kind::HighShelf: {
+        if((e.kind==Kind::PeakEq||e.kind==Kind::LowShelf||e.kind==Kind::HighShelf)&&e.b==0)break;
+        auto filter=make_biquad(e,rate);
+        return transform(x,h,[&](float in,std::size_t){return filter.run(in);});
     }
     case Kind::WaveShape: {
-        // Rational saturator, with a numerically safe branch for large inputs.
-        for(std::size_t i=0;i<n;++i){
-            if(checkpoint(h,i)) return Status::Cancelled;
-            const float in=a[i],v=in*e.a;
-            const float wet=std::isfinite(v) ? v/(1+std::abs(v)) : std::copysign(1.f,in);
-            a[i]=in*(1-e.b)+wet*e.b;
-        } break;
+        if(e.b==0)break;
+        return transform(x,h,[&](float in,std::size_t){
+            const float v=in*e.a,wet=std::isfinite(v)?v/(1+std::abs(v)):std::copysign(1.f,in);
+            return wet_mix(in,wet,e.b);
+        });
     }
     case Kind::Repeat:
     case Kind::PingPong: {
@@ -234,10 +369,165 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
         break;
     }
     case Kind::Normalize: {
-        float peak=0; for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; peak=std::max(peak,std::abs(a[i]));}
-        // Limit boost to +12 dB to avoid aggressively amplifying near silence.
-        if(peak>0){const float g=std::min(4.f,e.a/peak); for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled; a[i]*=g;}}
+        float peak=0;for(std::size_t i=0;i<n;++i){if(checkpoint(h,i))return Status::Cancelled;peak=std::max(peak,std::abs(a[i]));}
+        if(peak>0){const float g=std::min(4.f,e.a/peak);return transform(x,h,[&](float v,std::size_t){return v*g;});}
         break;
+    }
+    case Kind::HardClip:
+        if(e.b==0)break;
+        return transform(x,h,[&](float v,std::size_t){return wet_mix(v,std::clamp(v*e.a,-1.f,1.f),e.b);});
+    case Kind::Bitcrusher: {
+        if(e.c==0)break;
+        const int bits=static_cast<int>(e.a),levels=(1<<(bits-1))-1;
+        const float step=levels?1.f/levels:0;
+        return transform(x,h,[&](float v,std::size_t){
+            const float in=std::clamp(v*e.b,-1.f,1.f);
+            const float q=levels?std::copysign(static_cast<int>(std::abs(in)*levels+.5f)*step,in):
+                (in==0?0.f:std::copysign(1.f,in));
+            return wet_mix(v,q,e.c);
+        });
+    }
+    case Kind::RateReduce: {
+        if(e.b==0||e.a>=rate)break;
+        const float step=e.a/rate;float phase=0,held=0;
+        return transform(x,h,[&](float v,std::size_t i){
+            if(i==0){held=v;}else{phase+=step;if(phase>=1){phase-=1;held=v;}}
+            return wet_mix(v,held,e.b);
+        });
+    }
+    case Kind::Wavefolder:
+        if(e.c==0)break;
+        return transform(x,h,[&](float v,std::size_t){
+            // A bounded triangular fold; no fmod or unbounded loop.
+            const float in=std::clamp(v,-8.f,8.f)*e.a+e.b;
+            const float phase=(in+1)*.25f;
+            const float frac=phase-std::floor(phase);
+            return wet_mix(v,1.f-4.f*std::abs(frac-.5f),e.c);
+        });
+    case Kind::Rectifier:
+        if(e.b==0)break;
+        return transform(x,h,[&](float v,std::size_t){return wet_mix(v,wet_mix(std::max(0.f,v),std::abs(v),e.a),e.b);});
+    case Kind::Slew: {
+        if(e.b==0)break;
+        float z=0;const float maxstep=1000.f/(e.a*rate);
+        return transform(x,h,[&](float v,std::size_t){z+=std::clamp(v-z,-maxstep,maxstep);return wet_mix(v,z,e.b);});
+    }
+    case Kind::Chebyshev: {
+        if(e.c==0)break;
+        const int order=static_cast<int>(e.a);
+        return transform(x,h,[&](float v,std::size_t){
+            const float f=std::clamp(v*e.b,-1.f,1.f);
+            const float f2=f*f;
+            float shaped=0;
+            switch(order){
+            case 2: shaped=f2;break; // (T2+1)/2
+            case 3: shaped=f*(4*f2-3);break;
+            case 4: shaped=4*f2*(f2-1);break; // (T4-1)/2
+            default: shaped=f*(16*f2*f2-20*f2+5);break;
+            }
+            return wet_mix(v,shaped,e.c);
+        });
+    }
+    case Kind::Bias:
+        if(e.a==0)break;
+        return transform(x,h,[&](float v,std::size_t){return v+e.a;});
+    case Kind::Chorus:case Kind::Vibrato:case Kind::Flanger: {
+        const auto count=local_workspace(e,rate);
+        if(!count||!n)break;
+        for(std::size_t i=0;i<count;++i){if(checkpoint(h,i))return Status::Cancelled;s.data[i]=0;}
+        DelayLine line{s.data,count,0};Oscillator osc(e.a,rate);
+        const float base=mod_base(e)*rate/1000.f,depth=e.b*rate/1000.f;
+        const float feedback=e.kind==Kind::Flanger?e.c:0.f,mix=e.kind==Kind::Flanger?.5f:e.c;
+        return transform(x,h,[&](float v,std::size_t){
+            const float delay=std::clamp(base+depth*osc.next(),1.f,static_cast<float>(count-2));
+            const float wet=line.read(delay);line.push(v+feedback*wet);return wet_mix(v,wet,mix);
+        });
+    }
+    case Kind::Phaser: {
+        if(e.c==0)break;
+        Oscillator osc(e.a,rate);float z[4]={};
+        return transform(x,h,[&](float v,std::size_t){
+            const float g=.2f+.7f*e.b*osc.next();
+            float y=v;
+            for(auto& state:z){const float out=-g*y+state;state=y+g*out;y=out;}
+            return wet_mix(v,y,e.c);
+        });
+    }
+    case Kind::Comb:case Kind::Diffusion:case Kind::Reverb: {
+        const auto count=local_workspace(e,rate);
+        if(!count||!n)break;
+        for(std::size_t i=0;i<count;++i){if(checkpoint(h,i))return Status::Cancelled;s.data[i]=0;}
+        if(e.kind!=Kind::Reverb){
+            DelayLine line{s.data,count,0};
+            const bool comb=e.kind==Kind::Comb;
+            return transform(x,h,[&](float v,std::size_t){
+                const float wet=comb?line.comb(v,e.b):line.allpass(v,e.b);
+                return wet_mix(v,wet,e.c);
+            });
+        }
+        DelayLine lines[6]{};float feedback[4]{},damp[4]{};
+        std::size_t offset=0;
+        for(unsigned j=0;j<6;++j){
+            const auto len=std::max<std::size_t>(1,samples_ms(reverb_delays[j]*e.a,rate));
+            lines[j]={s.data+offset,len,0};offset+=len;
+            if(j<4)feedback[j]=std::pow(.001f,static_cast<float>(len)/(rate*e.b));
+        }
+        return transform(x,h,[&](float v,std::size_t){
+            float wet=0;
+            for(unsigned j=0;j<4;++j){
+                const float old=lines[j].delayed();damp[j]+=.65f*(old-damp[j]);
+                lines[j].push(v+feedback[j]*damp[j]);wet+=old;
+            }
+            wet*=.25f;
+            wet=lines[4].allpass(wet,.65f);wet=lines[5].allpass(wet,.65f);
+            return wet_mix(v,wet,e.c);
+        });
+    }
+    case Kind::Gate: {
+        const float threshold=db_amp(e.a),open=smooth_coeff(e.b,rate),close=smooth_coeff(e.c,rate);
+        const float detector=smooth_coeff(1.f,rate);
+        float env=0,gain=0;
+        return transform(x,h,[&](float v,std::size_t){
+            env=std::max(std::abs(v),env*detector);
+            const float target=env>=threshold?1.f:0.f,c=target>gain?open:close;
+            gain=target+c*(gain-target);return v*gain;
+        });
+    }
+    case Kind::Compressor:case Kind::Limiter: {
+        if(e.kind==Kind::Compressor&&e.b==1)break;
+        const bool limit=e.kind==Kind::Limiter;
+        const float threshold=db_amp(e.a),release=smooth_coeff(limit?e.b:e.c,rate),
+                    attack=smooth_coeff(5.f,rate),exponent=limit?1.f:1.f-1.f/e.b;
+        float env=0,gain=1,target=1;unsigned control=0;
+        const unsigned interval=std::max(1u,rate/1000u);
+        return transform(x,h,[&](float v,std::size_t){
+            const float mag=std::abs(v);
+            if(limit){
+                target=mag>threshold?threshold/mag:1.f;
+                gain=target<gain?target:target+release*(gain-target);
+                return std::clamp(v*gain,-threshold,threshold);
+            }
+            const float c=mag>env?attack:release;env=mag+c*(env-mag);
+            // Expensive power function only at a 1 kHz-ish control cadence.
+            if(control==0){target=env>threshold?std::pow(threshold/env,exponent):1.f;}
+            if(++control>=interval)control=0;
+            const float gc=target<gain?attack:release;gain=target+gc*(gain-target);
+            return v*gain;
+        });
+    }
+    case Kind::Transient: {
+        if(e.a==0)break;
+        float fast=0,slow=0;const float f=smooth_coeff(e.b,rate),s2=smooth_coeff(e.c,rate);
+        return transform(x,h,[&](float v,std::size_t){
+            const float mag=std::abs(v);fast=mag+f*(fast-mag);slow=mag+s2*(slow-mag);
+            const float difference=std::clamp((fast-slow)/(fast+slow+1e-6f),-1.f,1.f);
+            return v*(1+e.a*difference);
+        });
+    }
+    case Kind::Fade: {
+        auto rc=edge_fades(a,n,samples_ms(e.a,rate),true,false,h);
+        if(rc!=Status::Ok)return rc;
+        return edge_fades(a,n,samples_ms(e.b,rate),false,true,h);
     }
     }
     return Status::Ok;
@@ -246,6 +536,15 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
 bool supported_rate(unsigned r) noexcept {return r==48000 || r==32000 || r==24000 || r==16000 || r==12000 || r==8000;}
 const Descriptor* descriptors(std::size_t& count) noexcept {count=sizeof(registry)/sizeof(registry[0]); return registry;}
 const char* name(Kind k) noexcept {const auto* d=descriptor(k);return d?d->id:"unknown";}
+std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
+    if(e.bypass||!supported_rate(rate))return 0;
+    const auto* d=descriptor(e.kind);if(!d)return 0;
+    const float v[]={e.a,e.b,e.c};
+    for(unsigned i=0;i<d->parameterCount;++i){
+        const auto& p=d->parameters[i];if(!std::isfinite(v[i])||v[i]<p.minimum||v[i]>p.maximum)return 0;
+    }
+    return local_workspace(e,rate);
+}
 void peak_limit(Buffer x,float ceiling) noexcept {
     if(!valid(x)||!std::isfinite(ceiling)) return;
     ceiling=std::clamp(ceiling,0.f,1.f); float peak=0;
@@ -260,7 +559,7 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
        !std::isfinite(tail.durationMs)||tail.durationMs<0||tail.durationMs>10000||
        !std::isfinite(tail.fadeMs)||tail.fadeMs<0||tail.fadeMs>10000) return Status::Invalid;
     // Keep a single decay window, so multiple echo nodes do not accumulate silence.
-    // Append immediately before the first active feedback echo. Nodes later in the
+    // Append immediately before the first enabled tail-producing node. Nodes later in the
     // chain deliberately see/process that window (including crop/reverse/varispeed).
     std::size_t tailNode=count;
     for(std::size_t j=0;j<count;++j){
@@ -277,7 +576,7 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
         if(e.kind==Kind::Crop&&e.a>=e.b) return Status::Invalid;
         if(e.kind==Kind::Slice&&e.b>e.a) return Status::Invalid;
         if(e.kind==Kind::Rate&&e.a!=1&&(!valid(s)||s.rate!=x.rate||overlap(s,x))) return Status::Invalid;
-        if(tailNode==count&&e.kind==Kind::Echo&&e.b!=0) tailNode=j;
+        if(tailNode==count&&has_tail(e)) tailNode=j;
     }
     const auto plan=[&](std::size_t extra) noexcept {
         std::size_t n=x.count;
@@ -288,6 +587,11 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             if(j==tailNode&&n){
                 if(extra>x.capacity-n) return Status::CapacityExceeded;
                 n+=extra;
+            }
+            const auto required=local_workspace(e,x.rate);
+            if(n&&required){
+                if(!valid(s)||s.rate!=x.rate||overlap(s,x))return Status::Invalid;
+                if(required>s.capacity)return Status::CapacityExceeded;
             }
             if(e.kind==Kind::Crop) n=crop_last(n,e.b)-crop_first(n,e.a);
             if(e.kind==Kind::Slice){
@@ -343,9 +647,10 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             x.count+=padded; applied=padded;
         }
         rc=apply(x,s,chain[j],h);
-        if(rc==Status::Ok) rc=check_finite(x,h);
+        if(rc==Status::Ok&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
-        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc});
+        const auto workspace=chain[j].kind==Kind::Rate&&chain[j].a!=1?before:local_workspace(chain[j],x.rate);
+        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace});
         if(rc!=Status::Ok) return rc;
     }
     // Fade the last part of the rendered take, bounded by inserted duration.
@@ -413,30 +718,47 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
     }else{
         constexpr int half=ResamplerWorkspace::taps/2;
         const float cutoff=0.45f*std::min(1.f,static_cast<float>(target)/in.rate);
-        for(unsigned p=0;p<ResamplerWorkspace::phases;++p){
-            if(cancelled(h)) return Status::Cancelled;
-            float sum=0; const float frac=static_cast<float>(p)/ResamplerWorkspace::phases;
-            for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
-                const float t=static_cast<int>(k)-half+1-frac;
-                const float arg=2*pi*cutoff*t;
-                const float sinc=std::abs(arg)<1.e-6f?1.f:std::sin(arg)/arg;
-                const float window=0.5f+0.5f*std::cos(pi*t/half);
-                work.kernel[p][k]=2*cutoff*sinc*window;sum+=work.kernel[p][k];
+        if(work.cachedCutoff!=cutoff){
+            work.cachedCutoff=-1.f;
+            for(unsigned p=0;p<ResamplerWorkspace::phases;++p){
+                if(cancelled(h)) return Status::Cancelled;
+                float sum=0;const float frac=static_cast<float>(p)/ResamplerWorkspace::phases;
+                for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
+                    const float t=static_cast<int>(k)-half+1-frac;
+                    const float arg=2*pi*cutoff*t;
+                    const float sinc=std::abs(arg)<1.e-6f?1.f:std::sin(arg)/arg;
+                    const float window=0.5f+0.5f*std::cos(pi*t/half);
+                    work.kernel[p][k]=2*cutoff*sinc*window;sum+=work.kernel[p][k];
+                }
+                const float inv=1.f/sum;
+                for(unsigned k=0;k<ResamplerWorkspace::taps;++k) work.kernel[p][k]*=inv;
             }
-            for(unsigned k=0;k<ResamplerWorkspace::taps;++k) work.kernel[p][k]/=sum;
+            work.cachedCutoff=cutoff;
         }
+        // Exact rational phase advance. Avoid per-sample 64-bit division on MCU.
+        const unsigned step=in.rate/target,remStep=in.rate%target;
+        unsigned center=0,rem=0;
         for(std::size_t i=0;i<n;++i){
             if(checkpoint(h,i)) return Status::Cancelled;
-            const auto pos=static_cast<uint64_t>(i)*in.rate;
-            const int center=static_cast<int>(pos/target);
-            const unsigned p=static_cast<unsigned>((pos%target)*ResamplerWorkspace::phases/target);
+            const unsigned p=rem*ResamplerWorkspace::phases/target;
             float sum=0;
-            for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
-                const int idx=std::clamp(center+static_cast<int>(k)-half+1,0,static_cast<int>(in.count)-1);
-                sum+=in.data[idx]*work.kernel[p][k];
+            const int first=static_cast<int>(center)-half+1;
+            const float* kernel=work.kernel[p];
+            // Almost all samples have a contiguous interior window, so the
+            // hot tap loop needs no index clamping or boundary branches.
+            if(first>=0&&static_cast<std::size_t>(first)+ResamplerWorkspace::taps<=in.count){
+                const float* data=in.data+first;
+                for(unsigned k=0;k<ResamplerWorkspace::taps;++k)sum+=data[k]*kernel[k];
+            }else{
+                for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
+                    const int idx=std::clamp(first+static_cast<int>(k),0,static_cast<int>(in.count)-1);
+                    sum+=in.data[idx]*kernel[k];
+                }
             }
             if(!std::isfinite(sum)) return Status::NonFinite;
             out.data[i]=sum;
+            center+=step;rem+=remStep;
+            if(rem>=target){rem-=target;++center;}
         }
     }
     out.rate=target;out.count=n;return Status::Ok;

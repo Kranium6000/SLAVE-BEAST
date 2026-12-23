@@ -28,12 +28,23 @@ FONT = "Segoe UI"
 NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "rate":"Varispeed", "crop":"Crop", "lowpass":"Low-pass", "highpass":"High-pass",
          "allpass":"All-pass", "peakEq":"Peak EQ", "waveshape":"Waveshaper", "normalize":"Normalize",
-         "repeat":"Repeat", "stutter":"Stutter", "slice":"Slice", "shuffle":"Shuffle", "pingPong":"Ping-pong"}
+         "repeat":"Repeat", "stutter":"Stutter", "slice":"Slice", "shuffle":"Shuffle", "pingPong":"Ping-pong",
+         "hardClip":"Hard Clip","bitcrusher":"Bitcrusher","rateReduce":"Rate Reducer",
+         "wavefolder":"Wavefolder","rectifier":"Rectifier","slew":"Slew Limiter",
+         "chebyshev":"Chebyshev","bias":"Bias","bandpass":"Band-pass","notch":"Notch",
+         "lowShelf":"Low Shelf","highShelf":"High Shelf","dcBlock":"DC Block",
+         "tremolo":"Tremolo","chorus":"Chorus","vibrato":"Vibrato","flanger":"Flanger",
+         "phaser":"Phaser","comb":"Comb","diffusion":"Diffusion","reverb":"Reverb",
+         "gate":"Gate","compressor":"Compressor","limiter":"Limiter","transient":"Transient Shaper","fade":"Fade"}
 LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
           "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
           "fadeMs":"Edge fade", "sliceMs":"Slice length", "repeats":"Repeats",
-          "seed":"Seed", "divisions":"Divisions", "index":"Slice index"}
+          "seed":"Seed", "divisions":"Divisions", "index":"Slice index","bits":"Bit depth","targetHz":"Hold rate","bias":"Bias",
+          "fullWave":"Full-wave blend","riseMs":"Rise time","order":"Harmonic order",
+          "offset":"Offset","depth":"Depth","depthMs":"Depth","size":"Room size",
+          "decaySeconds":"Decay","thresholdDb":"Threshold","attackMs":"Attack",
+          "releaseMs":"Release","amount":"Amount","fadeInMs":"Fade in","fadeOutMs":"Fade out"}
 
 
 def title(kind):
@@ -341,6 +352,9 @@ class Editor:
             text += (f"\nPC DSP    {metrics['timingMs']['dsp']:.2f} ms"
                      f"\nPC full render    {metrics['timingMs']['total']:.2f} ms"
                      f"\nTrimmed    {metrics['trimmedSamples']/metrics['processingRate']:.2f} s")
+            scratch=max((node.get("scratchSamples",0) for node in metrics["nodes"]),default=0)
+            if scratch:
+                text += f"  ·  Scratch {scratch*4/1024:.1f} KiB"
             if metrics.get("tailRequestedSamples",0):
                 text += f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
         self.timing.configure(text=text)

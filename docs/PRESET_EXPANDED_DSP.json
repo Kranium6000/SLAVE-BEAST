@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "buttons": [
+    {"id": 0, "name": "Original", "processingSampleRate": 24000, "chain": []},
+    {"id": 1, "name": "Broken Radio", "processingSampleRate": 16000, "chain": [
+      {"type": "bandpass", "frequencyHz": 1100, "q": 1.2},
+      {"type": "rateReduce", "targetHz": 2600, "mix": 0.85},
+      {"type": "bitcrusher", "bits": 5, "drive": 2, "mix": 0.8},
+      {"type": "dcBlock", "frequencyHz": 25}
+    ]},
+    {"id": 2, "name": "Swamp", "processingSampleRate": 24000, "chain": [
+      {"type": "rate", "ratio": 0.8},
+      {"type": "wavefolder", "drive": 4, "bias": 0.2, "mix": 0.7},
+      {"type": "dcBlock", "frequencyHz": 20},
+      {"type": "chorus", "frequencyHz": 0.7, "depthMs": 7, "mix": 0.6}
+    ]},
+    {"id": 3, "name": "Metal Chamber", "processingSampleRate": 24000, "chain": [
+      {"type": "comb", "delayMs": 6.5, "feedback": 0.77, "mix": 0.65},
+      {"type": "flanger", "frequencyHz": 0.55, "depthMs": 2.5, "feedback": 0.6},
+      {"type": "reverb", "size": 0.65, "decaySeconds": 0.85, "mix": 0.45}
+    ]},
+    {"id": 4, "name": "Wraith", "processingSampleRate": 16000, "chain": [
+      {"type": "reverse"},
+      {"type": "vibrato", "frequencyHz": 3.2, "depthMs": 6, "mix": 1},
+      {"type": "diffusion", "delayMs": 37, "coefficient": 0.75, "mix": 0.8},
+      {"type": "reverb", "size": 1.7, "decaySeconds": 2.4, "mix": 0.6}
+    ]},
+    {"id": 5, "name": "Temple", "processingSampleRate": 24000, "chain": [
+      {"type": "compressor", "thresholdDb": -23, "ratio": 5, "releaseMs": 65},
+      {"type": "tremolo", "frequencyHz": 8, "depth": 0.8},
+      {"type": "phaser", "frequencyHz": 0.8, "depth": 0.95, "mix": 0.7},
+      {"type": "reverb", "size": 1.2, "decaySeconds": 1.5, "mix": 0.4}
+    ]}
+  ],
+  "maxRecordingSeconds": 8,
+  "latencyBudgetMs": 1000,
+  "captureSampleRate": 48000
+}

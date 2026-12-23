@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.6
+# SLAVE BEAST — Chain Editor 0.7
 
 Offline Windows editor. No ESP required.
 
@@ -12,7 +12,7 @@ py -3 -m pip install -r windows\requirements.txt
 ```
 
 WAV import and rendering work without that dependency. Build or **rebuild** the
-native renderer (version 0.6 required) in a Visual Studio Developer Command Prompt:
+native renderer (version 0.7 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
 cl /std:c++17 /EHsc /O2 dsp\engine.cpp desktop\wav.cpp desktop\render.cpp /Fe:slave-beast-render.exe
@@ -22,6 +22,13 @@ windows\launch_editor.cmd
 Alternatively use CMake and build Release; the launcher looks for the renderer
 in the repo root, build/Release, build, windows, or PATH. If not found, select the
 compiled executable. An old renderer is rejected with a rebuild message.
+
+## Expanded DSP (0.7)
+
+Open `docs/PRESET_EXPANDED_DSP.json` for six additional presets. The catalog
+now includes distortion, filter, modulation, delay/reverb and dynamics nodes.
+The DSP budget also reports peak node-local scratch demand (not total allocated
+RAM). Actual device workload remains unmeasured.
 
 ## Sample editing (0.6)
 

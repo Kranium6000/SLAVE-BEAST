@@ -9,13 +9,15 @@ constexpr std::size_t max_buffer_samples = 60u * max_rate;
 constexpr std::size_t max_chain_nodes = 64;
 constexpr float max_samples_peak = 1.0f;
 
-enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong };
+enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong, HardClip, Bitcrusher, RateReduce, Wavefolder, Rectifier, Slew,
+    Chebyshev, Bias, Bandpass, Notch, LowShelf, HighShelf, DCBlock, Tremolo,
+    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade };
 struct Effect { Kind kind; float a = 0.0f; float b = 0.0f; float c = 0.0f; bool bypass = false; };
 struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
 struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; bool integer = false; };
 struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[3]; bool changesLength; bool wholeBuffer; };
-struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; };
+struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; std::size_t scratchSamples = 0; };
 struct Hooks {
     void* user = nullptr;
     bool (*cancelled)(void*) = nullptr;
@@ -37,10 +39,13 @@ struct TrimResult { std::size_t first = 0; std::size_t last = 0; float threshold
 struct ResamplerWorkspace {
     static constexpr unsigned phases = 64, taps = 64;
     float kernel[phases][taps];
+    float cachedCutoff = -1.f; // Invalid until all phases are constructed.
 };
 bool supported_rate(unsigned rate) noexcept;
 const Descriptor* descriptors(std::size_t& count) noexcept;
 const char* name(Kind k) noexcept;
+// Additional node-local reusable scratch; Rate requires its full input separately.
+std::size_t workspace_samples(const Effect& effect, unsigned rate) noexcept;
 // Preflights all lengths/parameters before modifying data. On cancellation/error
 // during processing, output is invalid and must not be played. Caller retains dry PCM.
 Status process(Buffer& audio, Buffer scratch, const Effect* chain, std::size_t count, const Hooks& hooks = {}, const TailConfig& tail = {}, TailResult* tailResult = nullptr) noexcept;

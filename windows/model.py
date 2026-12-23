@@ -25,8 +25,8 @@ def find_renderer():
 def catalog(renderer, *, require_preview=False):
     data = json.loads(subprocess.check_output([renderer, "--list-json"],
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
-    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit")):
-        raise ValueError("Rebuild slave-beast-render: editor 0.6 requires the sample-edit renderer.")
+    if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp")):
+        raise ValueError("Rebuild slave-beast-render: editor 0.7 requires the expanded DSP renderer.")
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 

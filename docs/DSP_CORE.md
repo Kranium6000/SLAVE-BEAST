@@ -45,9 +45,8 @@ serialization and Windows implementation are still pending.
 | shuffle | sliceMs, seed, fadeMs | deterministic full-slice permutation, short remainder kept |
 | pingPong | passes, decay, fadeMs | alternating forward/reverse passes |
 
-The 17 types are first implementations. Advanced pitch/formant, granular,
-spectral/Paulstretch, reverb, feedback routing, random/automation and
-streaming nodes remain planned.
+The original and sample-edit types are first implementations. Advanced pitch/formant, granular, spectral/Paulstretch, feedback routing,
+random/automation and streaming nodes remain planned.
 
 ## Automatic trim
 10 ms RMS analysis windows; adaptive threshold derived from lowest measured
@@ -58,6 +57,57 @@ amplitude heuristic, not a speech detector or full noise reduction; constant
 background noise above threshold may be kept. Actual mic recordings will
 determine defaults. Result exposes first/last indices, threshold, silence flag.
 Defaults are provisional.
+
+## Expanded DSP (0.7)
+
+26 new modules (43 total):
+- **Distortion:** hardClip, bitcrusher, rateReduce, wavefolder, rectifier,
+  slew, chebyshev, bias. Deliberately aliasing/lo-fi; no oversampling yet.
+- **Filters:** bandpass, notch, lowShelf, highShelf, dcBlock. Biquads share
+  the peak-EQ coefficient and transposed direct-form-II processing path.
+- **Modulation:** tremolo, chorus, vibrato, flanger, phaser. Recurrence oscillator
+  shared with ring; fractional modulated delay ring with linear interpolation.
+  Flanger has a fixed 50% wet mix. Phaser uses four first-order stages.
+- **Space:** comb, diffusion, reverb. Shared bounded delay lines. Reverb is
+  a mono lightweight Schroeder-style network (four damped combs, two allpasses)
+  with room size, approximate decay and wet mix; it is not a measured room IR.
+  These share the existing effect-tail policy, default one second including fade.
+- **Dynamics:** gate, compressor, limiter, transient. Compressor gain target
+  evaluated at approximately 1 kHz control rate, smoothed per sample. No
+  lookahead; the mandatory output peak ceiling remains independent.
+- **Utility:** fade; each edge is independently limited to half the take.
+
+Integer bit depth and Chebyshev order use native metadata. Symmetric
+bitcrusher quantizes to signed levels (1-bit sign with exact zero retained);
+rate reducer is sample-and-hold, not anti-aliased SRC. Even Chebyshev
+polynomials are centered to preserve exact silence. Bias and rectifier may
+produce DC intentionally; DC Block is available.
+
+### Runtime and workspace
+Shared templated transform checks finiteness inline, eliminating the costly
+post-node full scan for fused and mathematically finite-preserving operations.
+Initial finite checks and cancellation remain. Coefficients and feedback
+gains are computed once per node. Delay/reverb use **only** the existing
+caller-owned scratch buffer; their exact local scratch demand is preflighted
+via workspace_samples(), and per-node metrics report scratchSamples.
+Rate reports its dynamic copy requirement separately. Scratch is reused
+serially; no allocations in process(). The desktop renderer also allocates only
+the largest node-local scratch requirement (full buffer only for varispeed). A 48 kHz, size-2 reverb needs around
+60 KiB of node-local scratch, not a second full audio buffer.
+
+SRC retains the same 64-phase/64-tap filter design. It caches the last
+cutoff-specific kernel, advances exact rational positions with integer
+increments instead of per-sample 64-bit divide, and uses an unclamped
+contiguous inner loop away from edges. Cancelled kernel construction
+invalidates cache. No fast-math, reduced precision or shortened filter.
+
+Host-only reproducible benchmark: compile tests/benchmark.cpp with -O2 and
+-Idsp, compare identical common chain and SRC before/after. One measured
+run (median of nine repeated 8-second inputs): 24 kHz chain 4.61 → 3.66 ms,
+48 kHz chain 9.81 → 9.09 ms; SRC 24→48 kHz 24.34 → 21.97 ms.
+Timing varies by host/load. **No ESP speed or latency guarantee.**
+Remaining advanced stages: granular, independent pitch/formant, FFT and
+spectral effects, analysis/modulation, additional variations and hardware.
 
 ## Sample manipulation (0.6)
 
@@ -81,14 +131,13 @@ tempo sync remain planned.
 
 ## Effect tail (0.5.1)
 A single 1000 ms window of zeros is appended immediately before the first
-enabled, nonzero-feedback echo, **after** input auto-trim. The echo feeds into
+enabled tail generator (feedback echo, wet comb/diffusion/reverb), **after** input auto-trim. The echo feeds into
 that window, and later nodes process it normally; subsequent reverse, crop or
 varispeed may intentionally alter its shape/duration. Multiple echoes share
 the window instead of adding a second each. A dry, bypassed, zero-feedback or
 empty chain has no added tail. The final 100 ms (or available shorter tail)
 is linearly faded to zero. Tail length and fade are independently configurable
-via TailConfig and render CLI flags. Reverb is not implemented yet; use the
-same tail scheduling policy when adding it.
+via TailConfig and render CLI flags. Reverb uses the same tail scheduling policy.
 
 Only preallocated audio/scratch capacity is used. Preflight validates the
 dry-length chain first, then fits the optional tail across all subsequent
