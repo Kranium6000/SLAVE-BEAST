@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.12.1
+# SLAVE BEAST — Chain Editor 0.12.2
 
 Offline Windows editor. No ESP required.
 
@@ -22,14 +22,14 @@ The updater needs a public release; private GitHub access is not embedded.
 
 ## Build from source
 
-Install Python 3.10+ (including Tcl/Tk). Microphone recording uses the optional
+Install Python 3.10+ (including Tcl/Tk). Audio import uses SoundFile and NumPy; microphone recording uses the
 PortAudio-backed Python package sounddevice:
 
 ```bat
 py -3 -m pip install -r windows\requirements.txt
 ```
 
-WAV import and rendering work without that dependency. Build or **rebuild** the
+The installer includes these dependencies; the native CLI can render WAV without Python audio packages. Build or **rebuild** the
 native renderer (version 0.12 required) in a Visual Studio Developer Command Prompt:
 
 ```bat
@@ -79,7 +79,13 @@ is saved with the preset; Reroll changes it explicitly and supports Undo.
 1. **Record** opens the default microphone and captures mono PCM16, preferably
    at 48 kHz. Click **Finish recording** or wait for the bank's input duration
    limit (8 seconds by default). **Mic…** selects an input device. Alternatively
-   import a WAV. Recording does not monitor the microphone through the speaker.
+   choose **Import audio**. WAV/BWF, AIFF, FLAC, MP3, Ogg Vorbis/Opus, CAF
+   and AU are supported. The first bank-duration segment is offered for longer
+   files; cancelling retains the previous take. Import decodes locally to a
+   float32 WAV without resampling or normalizing. Mono/stereo are preserved
+   before the renderer's mono mix; multichannel files are averaged. The
+   imported sample rate must be 8–192 kHz. M4A/AAC and WMA are not supported
+   by the bundled decoder. Export remains WAV. Recording does not monitor the microphone through the speaker.
 2. Select a button preset. Add effects, drag rows to reorder, or use the move,
    duplicate, bypass and delete controls. Lowering the processing rate clamps
    incompatible frequency parameters to their valid bounds, undoable.

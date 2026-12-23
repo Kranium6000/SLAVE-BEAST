@@ -16,6 +16,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 import capture
+import audio_import
 import model
 import modulation
 import paths
@@ -148,6 +149,11 @@ class Editor:
         self.edit_group = None
         self.button_id, self.node_id = 0, None
         self.source = None
+        self.original_source = None
+        self.import_job = None
+        self.import_queue = queue.Queue()
+        self.import_cancel = threading.Event()
+        self.import_count = 0
         self.input_view = None
         self.result = None
         self.job = None
@@ -187,6 +193,13 @@ class Editor:
     def build(self):
         r = self.root
         r.title(f"SLAVE BEAST {APP_VERSION} — Chain Editor")
+        if os.name == "nt":
+            icon = paths.RESOURCES / "assets" / "slave-beast.ico"
+            if icon.is_file():
+                try:
+                    r.iconbitmap(default=str(icon))
+                except tk.TclError:
+                    pass
         r.geometry("1280x850")
         r.minsize(1050, 780)
         r.configure(bg=BG)
@@ -311,7 +324,8 @@ class Editor:
         self.record_button = ttk.Button(controls,text="● Record",style="Accent.TButton",command=self.toggle_record)
         self.record_button.pack(side="left",padx=(0,4))
         ttk.Button(controls,text="Mic…",command=self.choose_mic).pack(side="left",padx=(0,8))
-        ttk.Button(controls,text="Import WAV",command=self.import_wav).pack(side="left",padx=(0,8))
+        self.import_button = ttk.Button(controls,text="Import audio",command=self.import_audio)
+        self.import_button.pack(side="left",padx=(0,8))
         self.source_label = ttk.Label(controls,text="No input",style="Dim.TLabel")
         self.source_label.pack(side="left",fill="x",expand=True)
         self.dry_button = ttk.Button(controls,text="▶ Pre-FX",command=lambda:self.audition("dry"))
@@ -829,6 +843,8 @@ class Editor:
         dialog.grab_set()
 
     def toggle_record(self):
+        if self.import_job is not None:
+            return
         if self.recorder is not None:
             self.finish_record()
             return
@@ -873,15 +889,70 @@ class Editor:
         except Exception as err:
             self.status_text(f"Recording failed: {err}")
 
-    def import_wav(self):
-        if self.recorder is not None:
+    def import_audio(self, play_mode=None):
+        if self.recorder is not None or self.import_job is not None:
             return
-        path=filedialog.askopenfilename(parent=self.root,filetypes=[("WAV audio","*.wav")])
-        if path:
-            self.set_source(Path(path),Path(path).name)
+        path = filedialog.askopenfilename(parent=self.root,filetypes=audio_import.FORMATS)
+        if not path:
+            return
+        source = Path(path)
+        # Unique destination: a failed import never destroys the previous take.
+        self.import_count += 1
+        target = Path(self.work.name) / f"import-{self.import_count}.wav"
+        limit = float(self.bank.get("maxRecordingSeconds",8))
+        self.cancel_pending()
+        self.cancel_job()
+        self.stop_playback()
+        self.import_cancel.clear()
+        self.import_button.configure(state="disabled",text="Importing…")
+        self.record_button.configure(state="disabled")
+        self.status_text(f"Decoding {source.name}…")
+        def worker():
+            try:
+                result = audio_import.decode(source,target,limit,cancelled=self.import_cancel.is_set)
+                self.import_queue.put((True,result))
+            except Exception as err:
+                self.import_queue.put((False,str(err)))
+        self.import_job = threading.Thread(target=worker,daemon=True)
+        self.import_job.start()
+        self.root.after(50,lambda:self.poll_import(source,target,play_mode))
 
-    def set_source(self,path,label):
+    def poll_import(self,source,target,play_mode):
+        try:
+            ok,result = self.import_queue.get_nowait()
+        except queue.Empty:
+            self.root.after(50,lambda:self.poll_import(source,target,play_mode))
+            return
+        self.import_job.join()
+        self.import_job = None
+        self.import_button.configure(state="normal",text="Import audio")
+        self.record_button.configure(state="normal")
+        if not ok:
+            messagebox.showerror("Import audio",f"Could not decode {source.name}:\n{result}",parent=self.root)
+            self.status_text("Import failed · Previous audio retained")
+            return
+        # The bank could have been changed while the decoder was working.
+        current_limit = float(self.bank.get("maxRecordingSeconds",8))
+        if result.seconds > current_limit + 1e-8:
+            target.unlink(missing_ok=True)
+            self.status_text("Bank duration changed · Import again")
+            return
+        if result.truncated and not messagebox.askyesno("Audio is longer than the input limit",
+                f"Use the first {result.seconds:g} seconds of {source.name}? The original file is not changed.",
+                parent=self.root):
+            target.unlink(missing_ok=True)
+            self.status_text("Import cancelled · Previous audio retained")
+            return
+        previous = self.source
+        self.set_source(target,source.name,original=source)
+        if previous is not None and previous.parent == target.parent and previous.name.startswith("import-"):
+            previous.unlink(missing_ok=True)
+        if play_mode:
+            self.audition(play_mode)
+
+    def set_source(self,path,label,original=None):
         self.source=path
+        self.original_source=original
         self.input_view=None
         self.source_label.configure(text=label[:34])
         self.invalidate()
@@ -932,7 +1003,7 @@ class Editor:
 
     def schedule(self):
         self.cancel_pending()
-        if self.source and self.auto.get() and self.recorder is None:
+        if self.source and self.auto.get() and self.recorder is None and self.import_job is None:
             self.status_text("Updating preview…")
             self.pending=self.root.after(240,self.auto_render)
 
@@ -941,12 +1012,11 @@ class Editor:
         self.start_render("wet" if self.replay.get() else None)
 
     def audition(self,mode):
-        if self.recorder is not None:
+        if self.recorder is not None or self.import_job is not None:
             return
         if not self.source:
-            self.import_wav()
-            if not self.source:
-                return
+            self.import_audio(play_mode=mode)
+            return
         self.cancel_pending()
         if self.result:
             self.play(mode)
@@ -956,7 +1026,7 @@ class Editor:
             self.start_render(mode)
 
     def start_render(self,play_mode):
-        if not self.source or self.recorder is not None:
+        if not self.source or self.recorder is not None or self.import_job is not None:
             return
         self.cancel_job()
         self.stop_playback()
@@ -1039,6 +1109,10 @@ class Editor:
         return "break"
 
     def stop(self):
+        if self.import_job is not None:
+            self.import_cancel.set()
+            self.status_text("Cancelling import…")
+            return
         if self.recorder is not None:
             self.finish_record()
             return
@@ -1054,9 +1128,10 @@ class Editor:
                                          filetypes=[("WAV audio","*.wav")])
         if path:
             try:
-                if self.source and (Path(path).resolve()==self.source.resolve() or
-                    (Path(path).exists() and os.path.samefile(path,self.source))):
-                    raise OSError("Choose a different destination from the source WAV")
+                for source in (self.source,self.original_source):
+                    if source and (Path(path).resolve()==source.resolve() or
+                        (Path(path).exists() and source.exists() and os.path.samefile(path,source))):
+                        raise OSError("Choose a different destination from the source audio")
                 shutil.copyfile(self.result["wet"],path)
                 self.status_text(f"Exported {Path(path).name}")
             except OSError as err:
@@ -1119,6 +1194,10 @@ class Editor:
 
     def shutdown(self):
         self.remember()
+        if self.import_job is not None:
+            self.import_cancel.set()
+            self.import_job.join()
+            self.import_job = None
         if self.recorder is not None:
             try:
                 self.recorder.close()
@@ -1140,11 +1219,30 @@ def main():
     if args.self_test:
         # Windows CI exercises the frozen runtime, including native renderer and PortAudio.
         import sounddevice as sd
+        import soundfile as sf
+        import numpy as np
         rates, modules = model.catalog(args.renderer,require_preview=True)
-        model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json",rates,modules)
+        bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json",rates,modules)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp)/"Test FLAC.flac", Path(tmp)/"Decoded.wav"
+            sf.write(str(src),np.zeros(4800,dtype="float32"),48000,format="FLAC")
+            imported = audio_import.decode(src,dst,1)
+            assert imported.frames == 4800
+            assert sf.info(str(dst)).subtype == "FLOAT"
+            wet, metrics = Path(tmp)/"Wet.wav", Path(tmp)/"Metrics.json"
+            subprocess.run(model.render_command(args.renderer,bank,0,dst,wet,metrics,trim=False),
+                           check=True,creationflags=model.CREATE_FLAGS,timeout=20,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            assert wet.is_file() and metrics.is_file()
         args.self_test.write_text(json.dumps({"version":APP_VERSION,"effects":len(modules),
-            "portaudio":sd.get_portaudio_version()[1]}),encoding="utf-8")
+            "portaudio":sd.get_portaudio_version()[1],"libsndfile":sf.__libsndfile_version__}),encoding="utf-8")
         return
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Kranium6000.SlaveBeast.Editor")
+        except Exception:
+            pass
     root=tk.Tk()
     root.withdraw()
     renderer=args.renderer or filedialog.askopenfilename(title="Locate slave-beast-render.exe",parent=root)

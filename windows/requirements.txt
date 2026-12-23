@@ -1,2 +1,4 @@
-# Optional for microphone recording. WAV import/rendering only uses stdlib.
+# Audio import and optional microphone recording.
+soundfile==0.13.1
+numpy>=1.26,<3
 sounddevice>=0.5,<0.6

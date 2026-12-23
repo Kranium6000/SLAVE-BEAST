@@ -15,6 +15,7 @@ OutputBaseFilename=SLAVE-BEAST-{#AppVersion}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\build\slave-beast.ico
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\SLAVE BEAST.exe
