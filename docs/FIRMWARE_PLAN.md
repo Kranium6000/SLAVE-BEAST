@@ -33,9 +33,14 @@ processing, no buffer overrun. 8/16s limits can be revised after measurement.
 ## Interaction
 READY -> RECORDING -> PROCESSING -> PLAYING -> READY.
 Press while PLAYING interrupts playback (short fade) and starts a new capture.
-If pressed during PROCESSING, design cooperative cancellation and restart.
-Release finalizes capture. The first active button owns a recording; other
-buttons ignored until the active button is released (proposed rule).
+A new press during PROCESSING cancels the previous take cooperatively and
+starts a fresh recording. Release of the owning button finalizes capture.
+First debounced press wins; other presses during capture are ignored. An
+ignored held button never starts a take automatically: release and press
+again. Resolve same-scan ties by ascending button ID. One take at a time;
+no queue, polyphony or combinations. Debounce both edges. A new accepted
+press during PLAYING or PROCESSING preempts the old take. These are design
+rules, not yet implemented on hardware.
 No startup sound. Maximum record timeout with clean release handling.
 Mic is not routed to the speaker live. Fade-in/out around discontinuities.
 Record only while a physical button is held; no background audio retention.

@@ -2,7 +2,7 @@
 
 <img src="assets/logo.png" width="360" alt="SLAVE BEAST logo">
 
-**Desktop Audition 0.3** — development snapshot, 2026-12-23.
+**Chain Editor 0.4** — development snapshot, 2026-12-23.
 
 ## Objective
 A standalone toy: press and hold any of six physical buttons, record mono audio,
@@ -25,7 +25,8 @@ design must be verified before wiring. Battery regulator not yet ordered.
 - firmware: ESP-IDF bootstrap probe, deliberately no GPIO or audio outputs.
   ESP-IDF target build and hardware tests are pending.
 - docs: Windows UI plan, firmware roadmap, serial protocol draft, example presets, detailed DSP roadmap.
-- windows: planned editor, with shared DSP descriptors and native audition engine.
+- windows: offline graphical chain editor with six presets, shared DSP catalog,
+  WAV audition, parameter validation and JSON bank save/load. See [Editor](windows/README.md).
 
 ## Current design decisions
 
@@ -35,12 +36,18 @@ Compact PCM storage, float32 DSP, selectable internal sample rate (24 kHz defaul
 
 Build with a C++17 compiler (or CMake): see [Desktop Audition](docs/DESKTOP_AUDITION.md). Render a WAV using the same DSP core as the intended ESP firmware. No device needed. Native Windows compilation and physical audio are still unverified.
 
+## Graphical chain editor
+
+Build the renderer, then run `windows/launch_editor.cmd` with Python 3.10+
+(including Tkinter). See [Editor setup](windows/README.md). The editor is an
+offline prototype; native Windows GUI and playback are not yet tested.
+
 ## Windows development setup
 1. Install ESP-IDF for Windows from the official Espressif installation path,
    selecting the ESP32-S3 target. Prefer a pinned ESP-IDF 5.5.x release, confirm
    compatibility against the actual installed toolchain.
-2. Install Git, Visual Studio 2022 Build Tools (C++ workload), and a supported
-   .NET SDK for future Windows app development. Use a known USB data cable.
+2. Install Git, Visual Studio 2022 Build Tools (C++ workload), and Python 3.10+ with Tkinter
+   for the prototype editor. Use a known USB data cable.
 3. In an ESP-IDF terminal, from firmware:
    ```
    idf.py set-target esp32s3

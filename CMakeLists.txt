@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SlaveBeastDesktop VERSION 0.3.0 LANGUAGES CXX)
+project(SlaveBeastDesktop VERSION 0.4.0 LANGUAGES CXX)
 
 add_library(slavebeast_dsp STATIC dsp/engine.cpp)
 target_include_directories(slavebeast_dsp PUBLIC dsp)
@@ -24,5 +24,6 @@ if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME desktop_render COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render.py" "$<TARGET_FILE:slave-beast-render>")
+        add_test(NAME editor_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_editor.py" "$<TARGET_FILE:slave-beast-render>")
     endif()
 endif()

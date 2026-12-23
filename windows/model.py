@@ -1,0 +1,117 @@
+"""Preset and native-renderer adapter, independent of the GUI."""
+import copy
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+MAX_NODES = 64
+
+
+def find_renderer():
+    name = "slave-beast-render" + (".exe" if os.name == "nt" else "")
+    for path in (ROOT / name, ROOT / "build" / "Release" / name,
+                 ROOT / "build" / name, ROOT / "windows" / name):
+        if path.is_file():
+            return str(path)
+    return shutil.which(name)
+
+
+def catalog(renderer):
+    data = json.loads(subprocess.check_output([renderer, "--list-json"],
+                     timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
+    return data["rates"], {m["id"]: m for m in data["modules"]}
+
+
+def bounds(parameter, rate):
+    return parameter["min"], min(parameter["max"], rate * .49) if parameter["nyquistBound"] else parameter["max"]
+
+
+def number(value, low, high, label):
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or not low <= value <= high):
+        raise ValueError(f"{label}: expected {low:g}–{high:g}")
+    return value
+
+
+def new_node(kind, modules, rate):
+    return {"type": kind, **{p["id"]: min(p["default"], bounds(p, rate)[1])
+                            for p in modules[kind]["parameters"]}}
+
+
+def validate(bank, rates, modules):
+    if not isinstance(bank, dict) or bank.get("schemaVersion") != 1:
+        raise ValueError("Unsupported preset schema")
+    bank = copy.deepcopy(bank)
+    buttons = bank.get("buttons")
+    if not isinstance(buttons, list) or len(buttons) != 6 or any(
+        not isinstance(b, dict) or type(b.get("id")) is not int for b in buttons
+    ) or sorted(b["id"] for b in buttons) != list(range(6)):
+        raise ValueError("Expected button IDs 0–5, each exactly once")
+    bank["buttons"] = sorted(buttons, key=lambda b: b["id"])
+    number(bank.get("maxRecordingSeconds", 8), .01, 60, "Input duration")
+    number(bank.get("maxOutputSeconds", 16), .01, 60, "Output duration")
+    number(bank.get("latencyBudgetMs", 1000), 1, 60000, "Latency budget")
+    for button in buttons:
+        if not isinstance(button.get("name"), str):
+            raise ValueError("Invalid button name")
+        rate = button.setdefault("processingSampleRate", 24000)
+        if type(rate) is not int or rate not in rates:
+            raise ValueError("Unsupported processing sample rate")
+        chain = button.get("chain")
+        if not isinstance(chain, list) or len(chain) > MAX_NODES:
+            raise ValueError("Invalid chain length")
+        for node in chain:
+            if not isinstance(node, dict) or not isinstance(node.get("type"), str) or node["type"] not in modules:
+                raise ValueError("Unknown effect")
+            if not isinstance(node.get("bypass", False), bool):
+                raise ValueError("Invalid bypass")
+            params = modules[node["type"]]["parameters"]
+            if set(node) - {"type", "bypass"} - {p["id"] for p in params}:
+                raise ValueError(f"Unknown parameter in {node['type']}")
+            for p in params:
+                key = p["id"]
+                lo, hi = bounds(p, rate)
+                node[key] = number(node.get(key, min(p["default"], hi)), lo, hi, key)
+            if node["type"] == "crop" and node["start"] >= node["end"]:
+                raise ValueError("Crop start must precede end")
+    return bank
+
+
+def read_bank(path, rates, modules):
+    return validate(json.loads(Path(path).read_text(encoding="utf-8")), rates, modules)
+
+
+def save_bank(path, bank, rates, modules):
+    validated = validate(bank, rates, modules)
+    path = Path(path)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                dir=path.parent, delete=False) as handle:
+            temp = Path(handle.name)
+            json.dump(validated, handle, indent=2, ensure_ascii=False, allow_nan=False)
+            handle.write("\n")
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def render_command(renderer, bank, button_id, source, output, metrics, *, trim=True):
+    button = bank["buttons"][button_id]
+    cmd = [renderer, str(source), str(output), "--rate", str(button["processingSampleRate"]),
+           "--output-rate", "48000", "--max-input", str(bank.get("maxRecordingSeconds", 8)),
+           "--max-output", str(bank.get("maxOutputSeconds", 16)), "--metrics", str(metrics)]
+    if not trim:
+        cmd.append("--no-trim")
+    for node in button["chain"]:
+        spec = ("!" if node.get("bypass") else "") + node["type"]
+        params = [f"{k}={v}" for k, v in node.items() if k not in ("type", "bypass")]
+        cmd.extend(["--fx", spec + (":" + ",".join(params) if params else "")])
+    return cmd

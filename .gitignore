@@ -3,3 +3,5 @@ sdkconfig
 sdkconfig.old
 *.exe
 *.o
+__pycache__/
+*.pyc

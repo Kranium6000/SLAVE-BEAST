@@ -2,9 +2,8 @@
 ## Design target
 Native Windows application, deliberately small. A dark, utilitarian interface
 with six physical buttons represented in a vertical list, an ordered signal
-chain, parameter inspector, audition controls and device status. Prefer a
-.NET/WPF front end with a small C++ native library derived from dsp/; final
-framework can be revisited before implementation. First version serial chains
+chain, parameter inspector, audition controls and device status. The 0.4 prototype uses Python/Tkinter with the native C++ renderer as a
+subprocess. A packaged Windows front end can be revisited after testing. First version serial chains
 only; parallel routing can follow.
 
 ```
@@ -20,14 +19,20 @@ only; parallel routing can follow.
   DSP budget: estimate --  | device actual -- | 1000 ms target
 ```
 
-## Must-have
+## Implemented offline in 0.4
+- Six-button bank, name and rate, ordered effects, numeric parameters, add/copy/
+  bypass/move/delete, native metadata-driven ranges.
+- Import WAV, optional trim, audition/stop, export WAV, JSON bank open/save.
+- Actual PC render and node timings, target budget with ESP measurements absent.
+- Model and renderer integration tested on host; interactive Windows test pending.
+
+## Remaining must-have
 - USB COM-port discovery, reconnect, firmware/protocol version.
 - Read button mapping and chain from device; edit offline.
-- Drag reorder effects, enable/bypass, duplicate, delete.
-- Effect parameter metadata, ranges, units, defaults.
-- Audition a local recording on PC with the same portable DSP core.
+- Drag reorder effects (move buttons already available).
+- Direct microphone recording / repeat audition workflow.
 - Explicit Write to device; validate, apply atomically, read back.
-- JSON import/export; safe fallback preset on corrupt/incompatible data.
+- Device-safe fallback preset on corrupt/incompatible data.
 - Global maximum digital output setting, adult-only control.
 - Button profiles stored on device, no PC required afterwards.
 
