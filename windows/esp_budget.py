@@ -51,6 +51,8 @@ def estimate(m, *, trim=True, clock=CLOCK):
             "outputSrc": (wet * scan + out * (64 * tap + overhead)) if rate != 48000 else 0,
             "srcKernel": phases * kernel / 64,
             "pcmOut": out * (30, 60, 120)[i],
+            "levelTargets": ((m["trimmedSamples"] if m.get("inputRmsEnabled") else 0)+
+                             (out if m.get("outputRmsEnabled") else 0))*(12,24,48)[i],
         }
         nodes = []
         for node in m["nodes"]:
@@ -58,6 +60,7 @@ def estimate(m, *, trim=True, clock=CLOCK):
             count = max(node["inputSamples"], node["outputSamples"])
             cycles = count * NODE_COST[name][i] + 2048 * (i+1)
             cycles += node["scratchSamples"] * copy
+            cycles += node.get("blendSamples",0)*(12,24,48)[i]
             lanes=node.get("modulationLanes",0)
             fft_size=node.get("fftSize",0)
             if fft_size:
@@ -119,3 +122,4 @@ def for_preview(metrics, *, trim=True):
     m["sourceSamples"] = round(metrics["sourceSamples"]*48000/metrics["sourceRate"])
     m["sourceRate"], m["sourceChannels"] = 48000, 1
     return estimate(m,trim=trim)
+

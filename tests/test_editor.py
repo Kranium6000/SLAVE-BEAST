@@ -19,6 +19,8 @@ bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modul
 assert len(bank["buttons"]) == 6 and len(modules) == 57
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
+assert all(model.new_node(kind,modules,24000)["wetMix"]==100 for kind in modules)
+assert model.new_node("limiter",modules,24000)["makeupDb"]==0
 for log in (True, False):
     for pos in (0, .1, .5, .99, 1):
         value = model.slider_value(pos, 20, 20000, log)
@@ -43,6 +45,8 @@ def rejects(edit):
     raise AssertionError("Invalid bank accepted")
 
 rejects(lambda b: b["buttons"][0].update(id=1))
+rejects(lambda b: b["buttons"][0].update(chain=[{"type":"reverse","wetMix":101}]))
+rejects(lambda b: b["buttons"][0].update(outputRmsDb=-5))
 rejects(lambda b: b["buttons"][0].update(processingSampleRate=999))
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"crop", "start":.8, "end":.2}]))
 rejects(lambda b: b["buttons"][0].update(chain=[{"type":"gain", "gain":float("nan")}]))
@@ -180,3 +184,4 @@ with tempfile.TemporaryDirectory() as tmp:
     assert model.clip_modulation(node,"frequencyHz",0,3920)==1
     assert node["modulation"]["frequencyHz"]["to"]==3920
 print("Editor model and all eight six-preset banks passed")
+

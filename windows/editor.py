@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import math
 import os
 import random
 import queue
@@ -69,7 +70,8 @@ NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "paulStretch":"Paulstretch","spectralFreeze":"Spectral Freeze","spectralSmear":"Spectral Smear","formantShift":"Formant Shift","wsola":"WSOLA Time/Pitch","phaseVocoder":"Phase Vocoder","eventShuffle":"Event Shuffle","eventRepeat":"Event Repeat","eventStutter":"Event Stutter","eventReverse":"Event Reverse"}
 LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
-          "coefficient":"Coefficient", "mix":"Mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
+          "wetMix":"Mix","makeupDb":"Makeup gain",
+          "coefficient":"Coefficient", "mix":"Internal mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
           "fadeMs":"Edge fade", "sliceMs":"Slice length", "repeats":"Repeats",
           "seed":"Seed", "divisions":"Divisions", "index":"Slice index","bits":"Bit depth","targetHz":"Hold rate","bias":"Bias",
           "fullWave":"Full-wave blend","riseMs":"Rise time","order":"Harmonic order",
@@ -262,6 +264,38 @@ class ScrollPanel(ttk.Frame):
         for child in widget.winfo_children():self.wire(child)
 
 
+class LevelDialog(simpledialog.Dialog):
+    def __init__(self,parent,button):
+        self.button=button
+        self.values=None
+        super().__init__(parent,title="Level targets")
+    def body(self,master):
+        master.configure(bg=BG)
+        self.fields={}
+        for i,(key,label) in enumerate((("inputRmsDb","Input · after trim"),("outputRmsDb","Output · after FX"))):
+            value=self.button.get(key)
+            enabled=tk.BooleanVar(value=value is not None)
+            target=tk.StringVar(value=str(value if value is not None else -24))
+            ttk.Checkbutton(master,text=label,variable=enabled).grid(row=i,column=0,sticky="w",padx=8,pady=8)
+            box=ttk.Entry(master,textvariable=target,width=8)
+            box.grid(row=i,column=1,padx=6)
+            ttk.Label(master,text="dBFS RMS").grid(row=i,column=2,padx=8)
+            self.fields[key]=(enabled,target)
+        ttk.Label(master,text="Gated RMS · max boost +18 dB · peak-limited.\nTargets may not be reached with very quiet or transient audio.",
+                  foreground=DIM,justify="left").grid(row=2,column=0,columnspan=3,padx=8,pady=8,sticky="w")
+        return master
+    def validate(self):
+        try:
+            self.values={key:model.number(float(target.get()),-40,-10,key) if enabled.get() else None
+                         for key,(enabled,target) in self.fields.items()}
+            return True
+        except ValueError:
+            messagebox.showwarning("Level targets","Enter targets between -40 and -10 dBFS.",parent=self)
+            return False
+    def apply(self):
+        self.result=self.values
+
+
 class Editor:
     def __init__(self, root, renderer, rates, modules):
         self.root, self.renderer, self.rates, self.modules = root, renderer, rates, modules
@@ -430,6 +464,8 @@ class Editor:
         self.trim_toggle=ttk.Checkbutton(preset_settings,text="Auto-trim silence",variable=self.trim,
                                           command=self.invalidate)
         self.trim_toggle.pack(anchor="w",pady=(5,0))
+        self.level_button=ttk.Button(preset_settings,text="Level targets…",style="Small.TButton",command=self.edit_levels)
+        self.level_button.pack(fill="x",pady=(4,0))
         rename=ttk.Button(left,text="Rename…",style="Link.TButton",command=self.rename_dialog)
         rename.pack(side="bottom",anchor="w",pady=(0,7))
         self.buttons = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground=SELECTED,
@@ -678,7 +714,20 @@ class Editor:
         self.show_inspector()
         self.refresh_info()
 
+    def edit_levels(self):
+        dialog=LevelDialog(self.root,self.button)
+        if dialog.result is None:return
+        if all(self.button.get(k)==v for k,v in dialog.result.items()):return
+        self.snapshot()
+        for k,v in dialog.result.items():
+            if v is None:self.button.pop(k,None)
+            else:self.button[k]=v
+        self.invalidate()
+        self.refresh()
+
     def refresh_info(self,redraw=True):
+        enabled=sum(self.button.get(k) is not None for k in ("inputRmsDb","outputRmsDb"))
+        self.level_button.configure(text=f"Level targets ({enabled})…" if enabled else "Level targets…")
         self.file_label.configure(text=(self.bank_path.name if self.bank_path else "Untitled bank") +
                                   ("  •" if self.dirty else ""))
         self.undo_button.configure(state="normal" if self.history.past else "disabled")
@@ -738,12 +787,16 @@ class Editor:
             ("Effects",sum(v for k,v in stages.items() if k.startswith("node:"))),
             ("Rate conversion / copy",sum(stages.get(k,0) for k in ("inputSrc","outputSrc","srcKernel"))),
             ("PCM I/O + trim + preparation",sum(stages.get(k,0) for k in ("pcmIn","pcmOut","trim","dspSetupAndTail"))),
+            ("Level targets",stages.get("levelTargets",0)),
         ]
         rows="\n".join(f"{name}:  {ms:.0f} ms" for name,ms in grouped)
         memory=prediction["bufferBytesTotal"]/2**20
         tail=metrics.get("tailSamples",0)/metrics["processingRate"]
+        levels="".join(f"{label} RMS gain: {20*math.log10(max(metrics.get(key,1),1e-12)):+.1f} dB\n"
+                       for label,key,enabled in (("Input","inputRmsGain","inputRmsEnabled"),("Output","outputRmsGain","outputRmsEnabled"))
+                       if metrics.get(enabled))
         messagebox.showinfo("ESP budget breakdown",
-            f"Estimated total: {middle['ms']:.0f} ms\n\n{rows}\n\n"
+            f"Estimated total: {middle['ms']:.0f} ms\n\n{rows}\n\n{levels}"
             f"PC DSP: {metrics['timingMs']['dsp']:.1f} ms\n"
             f"PC total: {metrics['timingMs']['total']:.1f} ms\n"
             f"Modeled buffers: {memory:.1f} MiB\nOutput tail: {tail:.2f} s\n\n"
@@ -799,9 +852,7 @@ class Editor:
         ttk.Label(self.inspector,text=title(node["type"]),font=(FONT,18,"bold"),style="Panel.TLabel").pack(anchor="w")
         ttk.Label(self.inspector,text=ui_logic.CATEGORY_NAMES.get(module["category"],module["category"].title())+
                   ("  ·  Bypassed" if node.get("bypass") else ""),style="Dim.TLabel").pack(anchor="w",pady=(1,10))
-        if not module["parameters"]:
-            ttk.Label(self.inspector,text="No adjustable parameters",style="Dim.TLabel").pack(anchor="w")
-        for p in module["parameters"]:
+        for p in sorted(module["parameters"],key=lambda p:p["id"]!="wetMix"):
             key=p["id"]
             g=ui_logic.guided_range(p,self.bank,self.button_id,self.node_id,self.guide_seconds(),
                                     full=self.full_range.get())
@@ -846,6 +897,8 @@ class Editor:
                     entry.configure(state="disabled")
                     reset.configure(state="disabled")
                     ttk.Label(frame,text=f"Automated · {node['modulation'][key]['source']}",style="Dim.TLabel",font=(FONT,9)).pack(anchor="w")
+            if key=="wetMix" and module["changesLength"]:
+                ttk.Label(frame,text="Parallel blend · retains longer branch",style="Meta.TLabel").pack(anchor="w")
             if key=="seed":
                 ttk.Button(actions,text="Reroll",style="Small.TButton",command=self.reroll_seed).pack(side="right")
         if module["category"]=="spectral" or node["type"]=="wsola":

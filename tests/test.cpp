@@ -51,6 +51,53 @@ void core(){
     assert(process(x,tmp,&rev,1)==Status::NonFinite);
     peak_limit(x,0.5f);assert(a[0]==0);
 }
+void parallel_mix_and_rms(){
+    constexpr unsigned rate=8000;
+    constexpr std::size_t n=1600,cap=rate*10;
+    std::vector<float> original(n);
+    for(std::size_t i=0;i<n;++i)original[i]=.08f*std::sin(tau*220*i/rate)+.03f*std::sin(tau*700*i/rate);
+    std::size_t count=0;const auto* ds=descriptors(count);
+    const TailConfig noTail{0,0};
+    for(std::size_t i=0;i<count;++i){
+        const auto& d=ds[i];float p[3]{};
+        for(unsigned j=0;j<d.parameterCount;++j)p[j]=d.parameters[j].nyquistBound?std::min(d.parameters[j].initial,rate*.49f):d.parameters[j].initial;
+        Effect e{d.kind,p[0],p[1],p[2]};
+        auto render=[&](float mix,ChainPlan& plan){
+            e.wetMix=mix;
+            assert(plan_chain(n,cap,rate,&e,1,plan,{},noTail)==Status::Ok);
+            std::vector<float> wet(plan.peakSamples),scratch(std::max<std::size_t>(1,plan.scratchSamples));
+            std::copy(original.begin(),original.end(),wet.begin());
+            Buffer x{wet.data(),n,wet.size(),rate},w{scratch.data(),0,plan.scratchSamples,rate};
+            assert(process(x,w,&e,1,{},noTail)==Status::Ok);
+            assert(x.count==plan.outputSamples);
+            wet.resize(x.count);return wet;
+        };
+        ChainPlan full,half,dry;auto w=render(100,full);auto m=render(50,half);auto z=render(0,dry);
+        assert(z==original&&dry.scratchSamples==0);
+        assert(half.scratchSamples==full.scratchSamples+n);
+        assert(m.size()==std::max(n,w.size()));
+        for(std::size_t j=0;j<m.size();++j){
+            const auto v=.5f*(j<n?original[j]:0)+.5f*(j<w.size()?w[j]:0);
+            assert(std::abs(m[j]-v)<1e-5f);
+        }
+    }
+    Fixture f(rate,n,n+rate);tone(f.audio,220,.02f);
+    float gain=0;
+    assert(normalize_rms(f.audio,-24,1,gain)==Status::Ok&&gain>1);
+    assert(std::abs(rms(f.audio)-std::pow(10.f,-24.f/20))<.001f);
+    std::fill_n(f.audio.data,n,0.f);
+    assert(normalize_rms(f.audio,-24,1,gain)==Status::Ok&&gain==1);
+    f.audio.data[0]=.9f;
+    assert(normalize_rms(f.audio,-12,.3f,gain)==Status::Ok&&f.audio.data[0]<=.30001f);
+    Effect echo{Kind::Echo,10,.5f};echo.wetMix=0;
+    ChainPlan plan;assert(plan_chain(n,cap,rate,&echo,1,plan)==Status::Ok&&plan.tailSamples==0&&plan.scratchSamples==0);
+    echo.wetMix=50;assert(plan_chain(n,cap,rate,&echo,1,plan)==Status::Ok&&plan.tailSamples==rate);
+    echo.wetMix=101;assert(plan_chain(n,cap,rate,&echo,1,plan)==Status::Invalid);
+    Fixture limiter(rate,4,4);std::fill_n(limiter.audio.data,4,.9f);
+    Effect e{Kind::Limiter,-6,50,6};
+    assert(process(limiter.audio,limiter.scratch,&e,1)==Status::Ok);
+    assert(std::abs(limiter.audio.data[0]-1.f)<.0001f);
+}
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
     assert(n==57);
@@ -810,8 +857,9 @@ void bench(unsigned rate){
 }
 }
 int main(){
-    core();registry_test();conversion();hooks_test();fft_tests();
+    core();registry_test();parallel_mix_and_rms();conversion();hooks_test();fft_tests();
     for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);event_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }
+

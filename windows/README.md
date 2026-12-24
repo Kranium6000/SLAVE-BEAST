@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.12.4
+# SLAVE BEAST — Chain Editor 0.12.5
 
 Offline Windows editor. No ESP required.
 
@@ -165,3 +165,21 @@ Four event-based editing nodes are available under Sample. The timing panel repo
   ESP timings**. The cost model is unchanged.
 - Auto-trim and the transport remain accessible at the minimum window size.
 - Playing dry or wet changes both the active control and its play/stop glyph.
+
+## Editor 0.12.5
+
+- Every effect has a **Mix** control (0–100%): the whole node's dry input
+  and processed output blend linearly. With length changes, the two branches
+  start together and the shorter branch is zero-padded. 0% skips processing
+  and tails; 100% preserves the original processing and length without a dry
+  copy. Partial mixes reserve one reusable dry snapshot in DSP scratch.
+- Existing algorithm-specific mix settings are preserved as **Internal mix**.
+  Existing banks load with node Mix at 100%; the limiter's new makeup gain
+  defaults to 0 dB. Makeup is after reduction, before subsequent effects
+  and the final output ceiling.
+- **Level targets…** per preset: optional input RMS after trimming, and output
+  RMS after rendering/resampling. Targets -40 to -10 dBFS, default when
+  enabled -24 dBFS. Fixed -60 dBFS block gate, +18 dB max boost, peak
+  ceiling; target may be unattainable on transient or extremely quiet audio.
+  Not LUFS and not a calibrated SPL measurement. Off by default for existing
+  banks to preserve sound. Pre-FX audition includes input conditioning.

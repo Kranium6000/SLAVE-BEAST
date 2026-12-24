@@ -115,6 +115,7 @@ def main():
         assert "invalid parameter" in invoke(tail_src,d/"bad-tail.wav","--tail-ms",-1,ok=False)
         # Sample editing over known blocks and UI metadata.
         mods={x["id"]:x for x in catalog["modules"]}
+        assert catalog["nodeMix"] and catalog["rmsTargets"]
         assert mods["repeat"]["changesLength"] and mods["repeat"]["parameters"][0]["integer"]
         assert not mods["shuffle"]["changesLength"]
         samples=d/"edits.wav"
@@ -123,6 +124,13 @@ def main():
                  "--ceiling",1,"--fx","repeat:passes=2,decay=0.5,fadeMs=0")
         assert r["outputSamples"]==4800
         assert read_output(d/"repeat.wav")[1][2400]==500
+        mix=invoke(samples,d/"mix.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                   "--ceiling",1,"--fx","gain:gain=2,wetMix=50")
+        assert mix["nodes"][0]["blendSamples"]==2400 and read_output(d/"mix.wav")[1][0]==1500
+        levels=invoke(samples,d/"levels.wav","--rate",24000,"--output-rate",24000,"--no-trim",
+                      "--ceiling",1,"--input-rms-db",-24,"--output-rms-db",-26)
+        assert levels["inputRmsEnabled"] and levels["outputRmsEnabled"]
+        assert levels["inputRmsGain"]!=1 and levels["outputRmsGain"]!=1
         p=invoke(samples,d/"pingpong.wav","--rate",24000,"--output-rate",24000,"--no-trim",
                  "--fx","pingPong:passes=2,fadeMs=0")
         assert p["outputSamples"]==4800
@@ -211,3 +219,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -30,6 +30,13 @@ def catalog(renderer, *, require_preview=False):
                      timeout=10, creationflags=CREATE_FLAGS, encoding="utf-8"))
     if require_preview and not (data.get("preview") and data.get("effectTail") and data.get("sampleEdit") and data.get("expandedDsp") and data.get("granular") and data.get("automation") and data.get("spectral") and data.get("timePitch") and data.get("eventSlicing")):
         raise ValueError("Rebuild slave-beast-render: editor 0.12 requires the event-slicing DSP renderer.")
+    if require_preview and not (data.get("nodeMix") and data.get("rmsTargets")):
+        raise ValueError("Rebuild slave-beast-render for node mix and RMS targets.")
+    if data.get("nodeMix"):
+        for m in data["modules"]:
+            # Wrapper parameter, not one of the algorithm's three native slots.
+            m["parameters"].append({"id":"wetMix","unit":"%","min":0,"max":100,
+                    "default":100,"nyquistBound":False,"integer":True,"modulatable":False})
     return data["rates"], {m["id"]: m for m in data["modules"]}
 
 
@@ -154,6 +161,8 @@ def validate(bank, rates, modules):
         rate = button.setdefault("processingSampleRate", 24000)
         if type(rate) is not int or rate not in rates:
             raise ValueError("Unsupported processing sample rate")
+        for key in ("inputRmsDb","outputRmsDb"):
+            if button.get(key) is not None:number(button[key],-40,-10,key)
         chain = button.get("chain")
         if not isinstance(chain, list) or len(chain) > MAX_NODES:
             raise ValueError("Invalid chain length")
@@ -212,6 +221,8 @@ def render_command(renderer, bank, button_id, source, output, metrics, *, trim=T
     cmd = [renderer, str(source), str(output), "--rate", str(button["processingSampleRate"]),
            "--output-rate", "48000", "--max-input", str(bank.get("maxRecordingSeconds", 8)),
            "--max-output", str(bank.get("maxOutputSeconds", 16)), "--metrics", str(metrics)]
+    for key,flag in (("inputRmsDb","--input-rms-db"),("outputRmsDb","--output-rms-db")):
+        if button.get(key) is not None:cmd.extend([flag,str(button[key])])
     if dry is not None:
         cmd.extend(["--dry", str(dry)])
     if not trim:
@@ -219,7 +230,7 @@ def render_command(renderer, bank, button_id, source, output, metrics, *, trim=T
     mod_rows=[]
     for index,node in enumerate(button["chain"]):
         spec = ("!" if node.get("bypass") else "") + node["type"]
-        params = [f"{k}={v}" for k, v in node.items() if k not in ("type", "bypass", "modulation")]
+        params = [f"{k}={v}" for k, v in node.items() if k not in ("type", "bypass", "modulation") and not (k=="wetMix" and v==100)]
         cmd.extend(["--fx", spec + (":" + ",".join(params) if params else "")])
         for key,lane in node.get("modulation",{}).items():
             spec=modulation_spec(key,lane)
@@ -285,3 +296,4 @@ class History:
             return None
         self.past.append(copy.deepcopy(bank))
         return self.future.pop()
+

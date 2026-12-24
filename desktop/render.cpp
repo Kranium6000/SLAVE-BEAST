@@ -26,6 +26,7 @@ struct Settings {
     unsigned rate=24000,outRate=48000;
     double maxInput=8,maxOutput=16;
     float ceiling=0.3f;
+    bool inputRms=false,outputRms=false;float inputRmsDb=-24,outputRmsDb=-24;
     bool trim=true,overwrite=false;
     TrimConfig trimConfig{};
     TailConfig tail{};
@@ -59,7 +60,7 @@ Effect effect(const std::string& spec){
     const Descriptor* d=nullptr;
     for(std::size_t j=0;j<n;++j)if(id==ds[j].id){d=&ds[j];break;}
     if(!d)throw std::runtime_error("Unknown module: "+id);
-    float p[3]{};bool already[3]{};
+    float p[3]{};bool already[3]{};float wetMix=100;bool mixSeen=false;
     for(unsigned j=0;j<d->parameterCount;++j)p[j]=d->parameters[j].initial;
     if(colon!=std::string::npos){
         std::size_t start=colon+1;
@@ -67,14 +68,21 @@ Effect effect(const std::string& spec){
         while(start<spec.size()){
             const auto comma=spec.find(',',start);const auto param=spec.substr(start,comma==std::string::npos?comma:comma-start);const auto equals=param.find('=');
             if(equals==std::string::npos||equals==0||equals==param.size()-1)throw std::runtime_error("Expected parameter=value: "+param);
-            const auto key=param.substr(0,equals);unsigned j=0;for(;j<d->parameterCount;++j)if(key==d->parameters[j].id)break;
+            const auto key=param.substr(0,equals);
+            if(key=="wetMix"){
+                if(mixSeen)throw std::runtime_error("Duplicate wetMix");
+                wetMix=decimal(param.substr(equals+1));mixSeen=true;
+                if(wetMix<0||wetMix>100)throw std::runtime_error("Invalid wetMix (0..100)");
+            }else{
+            unsigned j=0;for(;j<d->parameterCount;++j)if(key==d->parameters[j].id)break;
             if(j==d->parameterCount||already[j])throw std::runtime_error("Unknown or duplicate parameter "+id+"."+key);
             already[j]=true;p[j]=decimal(param.substr(equals+1));
+            }
             if(comma==std::string::npos)break;
             start=comma+1;if(start==spec.size())throw std::runtime_error("Trailing comma in parameter list");
         }
     }
-    return {d->kind,p[0],p[1],p[2],bypass};
+    Effect e{d->kind,p[0],p[1],p[2],bypass};e.wetMix=wetMix;return e;
 }
 std::vector<std::string> split(const std::string& str,char separator){
     std::vector<std::string> fields;std::size_t start=0;
@@ -119,7 +127,9 @@ void help(){
       <<"  slave-beast-render INPUT.wav OUTPUT.wav [options]\n"
       <<"  --rate N           processing rate (default 24000)\n"
       <<"  --output-rate N    output WAV rate (default 48000)\n"
-      <<"  --fx ID[:key=value,key=value]  repeat in order; !ID bypasses\n"
+      <<"  --fx ID[:key=value,key=value]  repeat in order; !ID bypasses; wetMix=0..100\n"
+      <<"  --input-rms-db N  gated RMS target after trim (-40..-10 dBFS)\n"
+      <<"  --output-rms-db N gated RMS target before output peak ceiling\n"
       <<"  --mod PARAM,SOURCE,FROM,TO,Hz,seed,attackMs,releaseMs,sensitivity,curve,points  attach to last --fx; points t=v;t=v (0..1)\n"
       <<"  --mod-file FILE    lines NODE_INDEX|modulation-spec (after all --fx)\n"
       <<"  --no-trim          skip automatic trim\n"
@@ -137,7 +147,7 @@ void help(){
 }
 void catalog(){
     std::size_t n=0;const auto* ds=descriptors(n);
-    std::cout<<"{\"version\":\"0.12\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"automation\":true,\"spectral\":true,\"timePitch\":true,\"eventSlicing\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
+    std::cout<<"{\"version\":\"0.12\",\"preview\":true,\"effectTail\":true,\"sampleEdit\":true,\"expandedDsp\":true,\"granular\":true,\"automation\":true,\"spectral\":true,\"timePitch\":true,\"eventSlicing\":true,\"nodeMix\":true,\"rmsTargets\":true,\"rates\":[8000,12000,16000,24000,32000,48000],\"modules\":[";
     for(std::size_t j=0;j<n;++j){
         const auto& d=ds[j];if(j)std::cout<<',';
         std::cout<<"{\"id\":\""<<d.id<<"\",\"category\":\""<<d.category<<"\",\"version\":"<<d.version
@@ -192,6 +202,8 @@ Settings parse(const std::vector<std::string>& argv){
         else if(opt=="--max-input")c.maxInput=number(value());
         else if(opt=="--max-output")c.maxOutput=number(value());
         else if(opt=="--ceiling")c.ceiling=decimal(value());
+        else if(opt=="--input-rms-db"){c.inputRms=true;c.inputRmsDb=decimal(value());}
+        else if(opt=="--output-rms-db"){c.outputRms=true;c.outputRmsDb=decimal(value());}
         else if(opt=="--metrics")c.metrics=value();
         else if(opt=="--dry")c.dry=value();
         else if(opt=="--tail-ms")c.tail.durationMs=decimal(value());
@@ -201,6 +213,8 @@ Settings parse(const std::vector<std::string>& argv){
     }
     if(c.maxInput<=0||c.maxInput>60||c.maxOutput<=0||c.maxOutput>60||c.ceiling<0||c.ceiling>1||c.trimConfig.minRms<0||c.trimConfig.minRms>1)
         throw std::runtime_error("Invalid limit or threshold");
+    if((c.inputRms&&(c.inputRmsDb<-40||c.inputRmsDb>-10))||(c.outputRms&&(c.outputRmsDb<-40||c.outputRmsDb>-10)))
+        throw std::runtime_error("Invalid RMS target (-40..-10 dBFS)");
     // Attach only after all vectors are built. Returning Settings by move
     // transfers the allocations intact; settings remain alive through render.
     for(std::size_t i=0;i<c.chain.size();++i){
@@ -231,6 +245,7 @@ struct Metrics {
     std::size_t sourceSamples=0,preparedSamples=0,trimFirst=0,trimLast=0,trimmedSamples=0,renderedSamples=0,outputSamples=0;
     double importMs=0,inputSrcMs=0,trimMs=0,dspMs=0,outputSrcMs=0,pcmMs=0,exportMs=0,totalMs=0;
     float trimThreshold=0,peakBeforeLimit=0,peakAfterLimit=0;
+    float inputRmsGain=1,outputRmsGain=1;double levelMs=0;
     std::vector<NodeMetrics> nodes;
     std::vector<std::vector<uint32_t>> eventMaps;
     Envelope inputEnvelope,outputEnvelope;
@@ -261,6 +276,9 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
        <<",\n  \"trimThreshold\": "<<m.trimThreshold<<",\n  \"renderedSamples\": "<<m.renderedSamples<<",\n  \"outputSamples\": "<<m.outputSamples
        <<",\n  \"audioCapacitySamples\": "<<m.audioCapacitySamples<<",\n  \"scratchCapacitySamples\": "<<m.scratchCapacitySamples
        <<",\n  \"tailRequestedSamples\": "<<m.tail.requestedSamples<<",\n  \"tailSamples\": "<<m.tail.paddedSamples<<",\n  \"tailFadeSamples\": "<<m.tail.fadeSamples
+       <<",\n  \"inputRmsEnabled\": "<<(c.inputRms?"true":"false")<<",\n  \"outputRmsEnabled\": "<<(c.outputRms?"true":"false")
+       <<",\n  \"inputRmsGain\": "<<m.inputRmsGain<<",\n  \"outputRmsGain\": "<<m.outputRmsGain
+       <<",\n  \"levelMs\": "<<m.levelMs
        <<",\n  \"peakBeforeLimit\": "<<m.peakBeforeLimit<<",\n  \"peakAfterLimit\": "<<m.peakAfterLimit
        <<",\n  \"timingMs\": {\"import\":"<<m.importMs<<",\"inputSrc\":"<<m.inputSrcMs<<",\"trim\":"<<m.trimMs<<",\"dsp\":"<<m.dspMs
        <<",\"outputSrc\":"<<m.outputSrcMs<<",\"pcm\":"<<m.pcmMs<<",\"export\":"<<m.exportMs<<",\"total\":"<<m.totalMs<<"},\n  \"nodes\": [";
@@ -268,6 +286,7 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
         if(!first)out<<',';
         first=false;
         out<<"{\"index\":"<<n.index<<",\"id\":\""<<name(n.kind)<<"\",\"inputSamples\":"<<n.inputSamples
+           <<",\"wetMix\":"<<c.chain[n.index].wetMix<<",\"blendSamples\":"<<n.blendSamples
            <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<",\"modulationLanes\":"<<c.chain[n.index].modulationCount<<",\"fftSize\":"<<n.fftSize<<",\"fftForwardFrames\":"<<n.fftForwardFrames<<",\"fftInverseFrames\":"<<n.fftInverseFrames<<",\"wsolaFrames\":"<<n.wsolaFrames<<",\"wsolaComparisons\":"<<n.wsolaComparisons<<",\"wsolaFilterTaps\":"<<n.wsolaFilterTaps
            <<",\"eventSlices\":"<<n.eventSlices<<",\"eventAnalysisSamples\":"<<n.eventAnalysisSamples<<",\"eventJoins\":"<<n.eventJoins<<",\"eventBoundaries\":[";
         bool firstCut=true;for(auto cut:m.eventMaps[n.index]){if(!firstCut)out<<',';firstCut=false;out<<cut;}
@@ -320,6 +339,9 @@ int render(const Settings& c){
     TrimResult tr{};tr.last=working.count;
     if(c.trim)checked(trim(working,c.trimConfig,tr),"Trim");
     m.trimMs=elapsed(start);m.trimFirst=tr.first;m.trimLast=tr.last;m.trimThreshold=tr.threshold;m.trimmedSamples=working.count;
+    if(c.inputRms){
+        start=clock_us(nullptr);checked(normalize_rms(working,c.inputRmsDb,1.f,m.inputRmsGain),"Input RMS");m.levelMs+=elapsed(start);
+    }
     ChainPlan planned{};
     checked(plan_chain(working.count,cap,c.rate,c.chain.data(),c.chain.size(),planned,{},c.tail),"DSP plan");
     if(planned.peakSamples>audio.size()){
@@ -364,6 +386,9 @@ int render(const Settings& c){
     Buffer rendered{output.data(),output_n,output.size(),c.outRate};
     m.outputSrcMs=elapsed(start);
     start=clock_us(nullptr);m.outputSamples=rendered.count;
+    if(c.outputRms){
+        checked(normalize_rms(rendered,c.outputRmsDb,c.ceiling,m.outputRmsGain),"Output RMS");m.levelMs+=elapsed(start);start=clock_us(nullptr);
+    }
     m.peakBeforeLimit=peak(rendered);peak_limit(rendered,c.ceiling);m.peakAfterLimit=peak(rendered);
     std::vector<int16_t> pcm(rendered.count);checked(float_to_pcm16(rendered,pcm.data(),pcm.size(),c.ceiling),"PCM");
     m.pcmMs=elapsed(start);start=clock_us(nullptr);
@@ -399,3 +424,4 @@ int main(int argc,char** argv){
     return run(std::vector<std::string>(argv,argv+argc));
 }
 #endif
+

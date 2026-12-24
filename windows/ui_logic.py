@@ -51,8 +51,13 @@ PRACTICAL_MAX = {("paulStretch", "ratio"): 8, ("spectralFreeze", "durationSecond
 
 
 def length_after(node, samples, rate):
-    if node.get("bypass") or not samples:
+    if node.get("bypass") or node.get("wetMix",100)==0 or not samples:
         return samples
+    wet=_wet_length(node,samples,rate)
+    return max(samples,wet) if node.get("wetMix",100)<100 else wet
+
+
+def _wet_length(node,samples,rate):
     kind = node["type"]
     if kind == "crop":
         return max(0, min(samples, math.ceil(samples*node["end"])) - math.floor(samples*node["start"]))
@@ -144,3 +149,4 @@ def guided_range(parameter, bank, button_id, node_id, input_seconds, *, full=Fal
                 g_lo=nearest if fits(nearest) else min(g_hi,math.ceil(good*1000)/1000)
         reason = "Output-capacity guide"
     return Range(g_lo,g_hi,lo,hi,reason if (g_lo,g_hi)!=(lo,hi) else "")
+

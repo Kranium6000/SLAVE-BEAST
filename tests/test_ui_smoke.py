@@ -38,6 +38,11 @@ with tempfile.TemporaryDirectory() as tmp:
         spectral.invoke(index)
         root.update()
         assert app.chain[0]["type"]=="paulStretch"
+        assert app.chain[0]["wetMix"]==100 and "wetMix" in app.parameter_controls
+        assert app.set_parameter("wetMix",55)
+        assert app.chain[0]["wetMix"]==55
+        app.reset_param("wetMix")
+        assert app.chain[0]["wetMix"]==100
         assert app.parameter_guides["ratio"].high <= 2
         app.slide("ratio",1)
         assert app.chain[0]["ratio"]<=2
@@ -77,6 +82,14 @@ with tempfile.TemporaryDirectory() as tmp:
             app.refresh_info()
             assert app.budget_state.cget("text")=="Awaiting preview"
             assert app.budget_bar.target==0
+        with patch.object(editor,"LevelDialog") as dialog:
+            dialog.return_value.result={"inputRmsDb":-24,"outputRmsDb":-26}
+            app.edit_levels()
+            assert app.button["inputRmsDb"]==-24 and app.button["outputRmsDb"]==-26
+            assert "(2)" in app.level_button.cget("text")
+            app.undo()
+            assert app.button.get("inputRmsDb") is None
+            app.node_id=1;app.refresh();root.update()
         # Check that widgets carry our first-priority transport binding.
         def children(w):
             yield w
@@ -105,7 +118,7 @@ with tempfile.TemporaryDirectory() as tmp:
         root.geometry("960x660")
         root.update()
         assert app.tree.winfo_height()>60 and app.inspector_scroll.canvas.winfo_height()>60
-        assert app.trim_toggle.winfo_ismapped() and app.budget_bar.winfo_ismapped()
+        assert app.trim_toggle.winfo_ismapped() and app.level_button.winfo_ismapped() and app.budget_bar.winfo_ismapped()
         assert app.wet_button.winfo_ismapped() and app.update_button.winfo_ismapped(),(
             root.geometry(),app.wet_button.winfo_ismapped(),app.update_button.winfo_ismapped())
         # Save both sizes if the CI desktop is available.

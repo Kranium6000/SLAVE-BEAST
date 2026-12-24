@@ -34,6 +34,12 @@ def main():
                "--output-rate", str(args.output_rate),
                "--max-input", str(bank.get("maxRecordingSeconds", 8)),
                "--max-output", str(bank.get("maxOutputSeconds", 16))]
+        for key,flag in (("inputRmsDb","--input-rms-db"),("outputRmsDb","--output-rms-db")):
+            value=button.get(key)
+            if value is not None:
+                if isinstance(value,bool) or not isinstance(value,(int,float)) or not -40<=value<=-10:
+                    raise ValueError(f"Invalid {key}")
+                cmd.extend([flag,str(value)])
         if args.no_trim:
             cmd.append("--no-trim")
         if args.overwrite:
@@ -66,3 +72,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

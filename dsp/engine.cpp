@@ -50,7 +50,7 @@ constexpr Descriptor registry[] = {
     {Kind::Reverb,"reverb","reverb",1,3,{{"size","x",0.5f,2,1,false},{"decaySeconds","s",0.1f,4,1.2f,false},{"mix","ratio",0,1,0.35f,false}},true,false},
     {Kind::Gate,"gate","dynamics",1,3,{{"thresholdDb","dB",-70,0,-36,false},{"attackMs","ms",0.1f,100,3,false},{"releaseMs","ms",1,500,80,false}},false,false},
     {Kind::Compressor,"compressor","dynamics",1,3,{{"thresholdDb","dB",-60,0,-18,false},{"ratio","x",1,20,4,false},{"releaseMs","ms",5,500,80,false}},false,false},
-    {Kind::Limiter,"limiter","dynamics",1,2,{{"thresholdDb","dB",-40,0,-6,false},{"releaseMs","ms",5,500,60,false},unused},false,false},
+    {Kind::Limiter,"limiter","dynamics",2,3,{{"thresholdDb","dB",-40,0,-6,false},{"releaseMs","ms",5,500,60,false},{"makeupDb","dB",-12,24,0,false}},false,false},
     {Kind::Transient,"transient","dynamics",1,3,{{"amount","ratio",-1,1,0.5f,false},{"attackMs","ms",0.1f,20,2,false},{"releaseMs","ms",5,200,30,false}},false,false},
     {Kind::Fade,"fade","utility",1,2,{{"fadeInMs","ms",0,1000,10,false},{"fadeOutMs","ms",0,1000,100,false},unused},false,true},
     {Kind::TimeStretch,"timeStretch","granular",1,3,{{"ratio","x",0.5f,4,1.5f,false},{"grainMs","ms",10,200,40,false},{"pitchRatio","x",0.5f,2,1,false}},true,true},
@@ -1274,6 +1274,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
     case Kind::Compressor:case Kind::Limiter: {
         if(e.kind==Kind::Compressor&&e.b==1)break;
         const bool limit=e.kind==Kind::Limiter;
+        const float makeup=limit?db_amp(e.c):1.f;
         const float threshold=db_amp(e.a),release=smooth_coeff(limit?e.b:e.c,rate),
                     attack=smooth_coeff(5.f,rate),exponent=limit?1.f:1.f-1.f/e.b;
         float env=0,gain=1,target=1;unsigned control=0;
@@ -1283,7 +1284,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             if(limit){
                 target=mag>threshold?threshold/mag:1.f;
                 gain=target<gain?target:target+release*(gain-target);
-                return std::clamp(v*gain,-threshold,threshold);
+                return std::clamp(v*gain,-threshold,threshold)*makeup;
             }
             const float c=mag>env?attack:release;env=mag+c*(env-mag);
             // Expensive power function only at a 1 kHz-ish control cadence.
@@ -1334,7 +1335,7 @@ bool modulatable(Kind k,unsigned p) noexcept {
     }
 }
 std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
-    if(e.bypass||!supported_rate(rate))return 0;
+    if(e.bypass||e.wetMix==0||!supported_rate(rate))return 0;
     const auto* d=descriptor(e.kind);if(!d)return 0;
     const float v[]={e.a,e.b,e.c};
     for(unsigned i=0;i<d->parameterCount;++i){
@@ -1364,7 +1365,8 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
         if(cancelled(h)) return Status::Cancelled;
         const auto e=chain[j]; const auto* d=descriptor(e.kind);
         if(!d) return Status::Invalid;
-        if(e.bypass) continue;
+        if(!std::isfinite(e.wetMix)||e.wetMix<0||e.wetMix>100)return Status::Invalid;
+        if(e.bypass||e.wetMix==0) continue;
         const float values[]={e.a,e.b,e.c};
         for(unsigned i=0;i<d->parameterCount;++i){
             const auto& p=d->parameters[i]; const auto v=values[i];
@@ -1402,13 +1404,14 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
         for(std::size_t j=0;j<count;++j){
             if(cancelled(h)) return Status::Cancelled;
             const auto e=chain[j];
-            if(e.bypass) continue;
+            if(e.bypass||e.wetMix==0) continue;
             if(j==tailNode&&n){
                 if(extra>capacity-n) return Status::CapacityExceeded;
                 n+=extra;
             }
             peak=std::max(peak,n);
-            const auto required=required_workspace(e,rate,n);
+            const auto dryCount=n;
+            const auto required=required_workspace(e,rate,n)+(e.wetMix<100?n:0);
             if(required>scratchLimit)return Status::CapacityExceeded;
             scratch=std::max(scratch,required);
             if(e.kind==Kind::Crop) n=crop_last(n,e.b)-crop_first(n,e.a);
@@ -1428,6 +1431,7 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
             if(granular(e))n=grain_length(e,rate,n);
             if(spectral(e)||wsola_active(e))n=spectral_length(e,rate,n);
             if(n>capacity)return Status::CapacityExceeded;
+            if(e.wetMix<100)n=std::max(n,dryCount);
             peak=std::max(peak,n);
         }
         result={peak,scratch,n,extra,0};
@@ -1470,12 +1474,12 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
     if(rc!=Status::Ok)return rc;
     const auto padded=planned.tailSamples,requested=planned.requestedTailSamples;
     std::size_t tailNode=count;
-    for(std::size_t j=0;j<count;++j)if(!chain[j].bypass&&has_tail(chain[j])){tailNode=j;break;}
+    for(std::size_t j=0;j<count;++j)if(!chain[j].bypass&&chain[j].wetMix>0&&has_tail(chain[j])){tailNode=j;break;}
     rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
     std::size_t applied=0;
     for(std::size_t j=0;j<count;++j){
         if(cancelled(h)) return Status::Cancelled;
-        if(chain[j].bypass) continue;
+        if(chain[j].bypass||chain[j].wetMix==0) continue;
         const auto before=x.count; const auto start=h.clockUs?h.clockUs(h.user):0;
         if(j==tailNode&&padded&&x.count){
             for(std::size_t i=0;i<padded;++i){
@@ -1484,12 +1488,38 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             }
             x.count+=padded; applied=padded;
         }
-        const auto workspace=required_workspace(chain[j],x.rate,x.count);
+        const auto baseWorkspace=required_workspace(chain[j],x.rate,x.count);
+        const auto dryCount=x.count;
+        const bool blend=chain[j].wetMix<100&&dryCount>0;
+        const auto workspace=baseWorkspace+(blend?dryCount:0);
+        // Keep the dry snapshot after the existing node workspace, which remains
+        // reusable. Endpoint bypasses need no extra memory or blend pass.
+        float* dry=blend?s.data+baseWorkspace:nullptr;
+        if(blend)for(std::size_t i=0;i<dryCount;++i){
+            if(checkpoint(h,i))return Status::Cancelled;
+            dry[i]=x.data[i];
+        }
+        Buffer nodeScratch=s;
+        if(blend)nodeScratch.capacity=baseWorkspace;
         SpectralStats fftStats{};EventStats eventStats{};
-        rc=event_kind(chain[j].kind)?event_render(x,s,chain[j],h,j,eventStats):spectral_kind(chain[j].kind)?spectral_render(x,s,chain[j],h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,s,chain[j],h,fftStats):apply(x,s,chain[j],h);
+        rc=event_kind(chain[j].kind)?event_render(x,nodeScratch,chain[j],h,j,eventStats):spectral_kind(chain[j].kind)?spectral_render(x,nodeScratch,chain[j],h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,nodeScratch,chain[j],h,fftStats):apply(x,nodeScratch,chain[j],h);
         if(rc==Status::Ok&&!spectral_kind(chain[j].kind)&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
+        std::size_t blendSamples=0;
+        if(rc==Status::Ok&&blend){
+            const auto wetCount=x.count;
+            x.count=std::max(dryCount,wetCount);
+            const float mix=chain[j].wetMix*.01f;
+            // Start-aligned branches, zero padded to the longer duration.
+            for(std::size_t i=0;i<x.count;++i){
+                if(checkpoint(h,i)){rc=Status::Cancelled;break;}
+                const float v=wet_mix(i<dryCount?dry[i]:0.f,i<wetCount?x.data[i]:0.f,mix);
+                if(!std::isfinite(v)){rc=Status::NonFinite;break;}
+                x.data[i]=v;
+            }
+            blendSamples=x.count;
+        }
         const auto elapsed=h.clockUs?h.clockUs(h.user)-start:0;
-        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse,fftStats.wsolaFrames,fftStats.wsolaComparisons,fftStats.wsolaFilterTaps,eventStats.slices,eventStats.analysisSamples,eventStats.joins});
+        if(h.nodeComplete) h.nodeComplete(h.user,{j,chain[j].kind,before,x.count,elapsed,h.clockUs!=nullptr,rc,workspace,fftStats.size,fftStats.forward,fftStats.inverse,fftStats.wsolaFrames,fftStats.wsolaComparisons,fftStats.wsolaFilterTaps,eventStats.slices,eventStats.analysisSamples,eventStats.joins,blendSamples});
         if(rc!=Status::Ok) return rc;
     }
     // Fade the last part of the rendered take, bounded by inserted duration.
@@ -1502,6 +1532,36 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
     }
     if(result)*result={requested,applied,fade};
     return Status::Ok;
+}
+Status normalize_rms(Buffer x,float targetDb,float ceiling,float& gain,const Hooks& h) noexcept {
+    gain=1.f;
+    if(!valid(x)||!std::isfinite(targetDb)||targetDb<-40||targetDb>-10||
+       !std::isfinite(ceiling)||ceiling<0||ceiling>1)return Status::Invalid;
+    // Ignore silence in 20 ms blocks below -60 dBFS. A fixed gate, not LUFS,
+    // avoids boosting long quiet tails. No allocation; scan + one gain pass.
+    const std::size_t block=std::max<std::size_t>(1,x.rate/50);
+    float peak=0; double energy=0;std::size_t active=0;
+    for(std::size_t i=0;i<x.count;i+=block){
+        if(cancelled(h))return Status::Cancelled;
+        const auto count=std::min(block,x.count-i);
+        float blockEnergy=0;
+        for(std::size_t j=0;j<count;++j){
+            const float v=x.data[i+j];if(!std::isfinite(v))return Status::NonFinite;
+            peak=std::max(peak,std::abs(v));blockEnergy+=v*v;
+        }
+        // ESP32-S3 has single-precision hardware FP. Use double only once per
+        // block, with a robust fallback for unusually huge intermediate values.
+        double sum=blockEnergy;
+        if(!std::isfinite(blockEnergy)){
+            sum=0;for(std::size_t j=0;j<count;++j){const double v=x.data[i+j];sum+=v*v;}
+        }
+        if(sum>=1e-6*count){energy+=sum;active+=count;}
+    }
+    if(!active)return Status::Ok;
+    const auto rms=std::sqrt(energy/active);
+    gain=static_cast<float>(std::min(double(db_amp(18)),double(db_amp(targetDb))/rms));
+    if(peak>0)gain=std::min(gain,ceiling/peak);
+    return transform(x,h,[&](float v,std::size_t){return v*gain;});
 }
 Status trim(Buffer& x,const TrimConfig& c,TrimResult& result,const Hooks& h) noexcept {
     if(!valid(x)||!std::isfinite(c.minRms)||c.minRms<0||c.minRms>1||
@@ -1638,3 +1698,4 @@ Status float_to_pcm16(const Buffer& in,int16_t* out,std::size_t cap,float ceilin
     return Status::Ok;
 }
 }
+

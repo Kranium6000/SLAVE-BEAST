@@ -32,12 +32,13 @@ struct ModLane {
 struct Effect {
     Kind kind; float a=0, b=0, c=0; bool bypass=false;
     const ModLane* modulation=nullptr; unsigned modulationCount=0;
+    float wetMix=100.f; // percent, linear parallel blend, 0 skips DSP
 };
 struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
 struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; bool integer = false; };
 struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[3]; bool changesLength; bool wholeBuffer; };
-struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; std::size_t scratchSamples = 0; unsigned fftSize = 0; std::size_t fftForwardFrames = 0, fftInverseFrames = 0; std::size_t wsolaFrames = 0, wsolaComparisons = 0, wsolaFilterTaps = 0; unsigned eventSlices = 0; std::size_t eventAnalysisSamples = 0, eventJoins = 0; };
+struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; std::size_t scratchSamples = 0; unsigned fftSize = 0; std::size_t fftForwardFrames = 0, fftInverseFrames = 0; std::size_t wsolaFrames = 0, wsolaComparisons = 0, wsolaFilterTaps = 0; unsigned eventSlices = 0; std::size_t eventAnalysisSamples = 0, eventJoins = 0; std::size_t blendSamples = 0; };
 struct Hooks {
     void* user = nullptr;
     bool (*cancelled)(void*) = nullptr;
@@ -90,4 +91,8 @@ Status pcm16_to_float(const int16_t* input, std::size_t count, Buffer& output, u
 Status float_to_pcm16(const Buffer& input, int16_t* output, std::size_t capacity, float ceiling = 1.0f) noexcept;
 // Digital peak ceiling only; acoustic safety requires physical gain + measured SPL.
 void peak_limit(Buffer audio, float ceiling) noexcept;
+// Gated block RMS (not LUFS), bounded gain and peak ceiling. Returns applied linear gain.
+Status normalize_rms(Buffer audio, float targetDb, float ceiling, float& gain,
+                     const Hooks& hooks = {}) noexcept;
 }
+
