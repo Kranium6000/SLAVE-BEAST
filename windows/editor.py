@@ -67,8 +67,8 @@ NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
          "phaser":"Phaser","comb":"Comb","diffusion":"Diffusion","reverb":"Reverb",
          "gate":"Gate","compressor":"Compressor","limiter":"Limiter","transient":"Transient Shaper","fade":"Fade",
          "timeStretch":"Granular Stretch","pitchShift":"Granular Pitch","grainCloud":"Grain Cloud","grainFreeze":"Grain Freeze",
-         "paulStretch":"Paulstretch","spectralFreeze":"Spectral Freeze","spectralSmear":"Spectral Smear","formantShift":"Formant Shift","wsola":"WSOLA Time/Pitch","phaseVocoder":"Phase Vocoder","eventShuffle":"Event Shuffle","eventRepeat":"Event Repeat","eventStutter":"Event Stutter","eventReverse":"Event Reverse"}
-LABELS = {"frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
+         "paulStretch":"Paulstretch","spectralFreeze":"Spectral Freeze","spectralSmear":"Spectral Smear","formantShift":"Formant Shift","wsola":"WSOLA Time/Pitch","vocoder":"Vocoder","phaseVocoder":"Phase Vocoder","eventShuffle":"Event Shuffle","eventRepeat":"Event Repeat","eventStutter":"Event Stutter","eventReverse":"Event Reverse"}
+LABELS = {"carrierHz":"Carrier frequency","carrier":"Carrier waveform","bands":"Bands","spreadCents":"Detune","formantSt":"Formant shift","bandwidth":"Bandwidth","unvoiced":"Unvoiced noise","freeze":"Envelope freeze","reverseBands":"Reverse bands","frequencyHz":"Frequency", "gainDb":"Gain", "q":"Q", "delayMs":"Delay",
           "ratio":"Ratio", "start":"Start", "end":"End", "drive":"Drive", "feedback":"Feedback",
           "wetMix":"Mix","makeupDb":"Makeup gain",
           "coefficient":"Coefficient", "mix":"Internal mix", "peak":"Peak", "gain":"Gain", "passes":"Passes", "decay":"Decay per pass",
@@ -899,6 +899,8 @@ class Editor:
                     ttk.Label(frame,text=f"Automated · {node['modulation'][key]['source']}",style="Dim.TLabel",font=(FONT,9)).pack(anchor="w")
             if key=="wetMix" and module["changesLength"]:
                 ttk.Label(frame,text="Parallel blend · retains longer branch",style="Meta.TLabel").pack(anchor="w")
+            if node["type"]=="vocoder" and key=="carrier":
+                ttk.Label(frame,text="0 Saw · 1 Square · 2 Pulse · 3 Noise",style="Dim.TLabel").pack(anchor="w")
             if key=="seed":
                 ttk.Button(actions,text="Reroll",style="Small.TButton",command=self.reroll_seed).pack(side="right")
         if module["category"]=="spectral" or node["type"]=="wsola":

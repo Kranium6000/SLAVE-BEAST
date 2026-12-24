@@ -30,11 +30,11 @@ int main(){
         // Per-node baseline and new nodes, independently with identical input.
         std::size_t n=0;const auto* ds=descriptors(n);
         for(std::size_t i=0;i<n;++i){
-            Effect e{ds[i].kind};float vals[3]={};
+            Effect e{ds[i].kind};float vals[max_parameters]={};
             for(unsigned j=0;j<ds[i].parameterCount;++j){
                 const auto& p=ds[i].parameters[j];vals[j]=p.nyquistBound?std::min(p.initial,rate*.49f):p.initial;
             }
-            e.a=vals[0];e.b=vals[1];e.c=vals[2];
+            for(unsigned j=0;j<ds[i].parameterCount;++j)e.parameter(j)=vals[j];
             std::cout<<"  "<<ds[i].id<<" "<<median([&]{
                 std::copy(input.begin(),input.end(),audio.begin());
                 Buffer x{audio.data(),input.size(),audio.size(),rate},s{scratch.data(),0,scratch.size(),rate};
@@ -85,3 +85,4 @@ int main(){
         }
     }
 }
+

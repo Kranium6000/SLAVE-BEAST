@@ -7,7 +7,7 @@ CATEGORY_NAMES = {
     "utility": "Utility", "filter": "EQ / Filters", "dynamics": "Dynamics",
     "distortion": "Distortion", "modulation": "Modulation", "delay": "Delay",
     "reverb": "Reverb", "pitch": "Time / Pitch", "granular": "Granular",
-    "spectral": "Spectral", "sample": "Sample Editing",
+    "spectral": "Spectral", "voice": "Voice / Vocoder", "sample": "Sample Editing",
 }
 
 
@@ -47,7 +47,7 @@ GROWTH = {
 }
 # Practical, reversible defaults for costly extreme ranges. These are editor
 # choices, not measured hardware limits. Full range and typing remain available.
-PRACTICAL_MAX = {("paulStretch", "ratio"): 8, ("spectralFreeze", "durationSeconds"): 4}
+PRACTICAL_MAX = {("vocoder", "bands"): 16,("paulStretch", "ratio"): 8, ("spectralFreeze", "durationSeconds"): 4}
 
 
 def length_after(node, samples, rate):

@@ -66,7 +66,8 @@ constexpr Descriptor registry[] = {
     {Kind::EventShuffle,"eventShuffle","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"seed","",1,65535,1,false,true}},false,true},
     {Kind::EventRepeat,"eventRepeat","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"repeats","",1,4,2,false,true}},true,true},
     {Kind::EventStutter,"eventStutter","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"repeats","",1,12,3,false,true}},false,true},
-    {Kind::EventReverse,"eventReverse","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"mix","ratio",0,1,1,false}},false,true}
+    {Kind::EventReverse,"eventReverse","sample",1,3,{{"sensitivity","ratio",0,1,0.65f,false},{"minSliceMs","ms",20,400,75,false},{"mix","ratio",0,1,1,false}},false,true},
+    {Kind::Vocoder,"vocoder","voice",1,11,{{"bands","",4,24,12,false,true},{"carrierHz","Hz",40,600,110,false},{"carrier","",0,3,0,false,true},{"spreadCents","cent",0,100,0,false},{"attackMs","ms",1,100,6,false},{"releaseMs","ms",5,500,65,false},{"formantSt","st",-24,24,0,false},{"bandwidth","x",0.5f,2,1,false},{"unvoiced","ratio",0,1,0.3f,false},{"freeze","ratio",0,1,0,false},{"reverseBands","ratio",0,1,0,false}},false,false}
 };
 bool valid(const Buffer& b) noexcept {
     return b.data && b.count <= b.capacity && b.capacity <= max_buffer_samples && supported_rate(b.rate);
@@ -398,7 +399,7 @@ struct ModState {
     }
 };
 struct ModRuntime {
-    Effect values; ModState states[3]{};
+    Effect values; ModState states[max_parameters]{};
     unsigned rate; std::size_t length,next=0;
     bool tick=false;
     ModRuntime(Effect e,unsigned r,std::size_t n) noexcept:values(e),rate(r),length(n){
@@ -436,7 +437,7 @@ struct ModRuntime {
             }
             // Clamp interpolation roundoff to the declared endpoints.
             const float v=std::clamp(s.current,std::min(m.from,m.to),std::max(m.from,m.to));
-            if(m.parameter==0)values.a=v;else if(m.parameter==1)values.b=v;else values.c=v;
+            values.parameter(m.parameter)=v;
             s.current+=s.step;
         }
         return values;
@@ -450,7 +451,7 @@ template<class F> Status mod_transform(Buffer& x,Effect e,const Hooks& h,F&& run
 // nodes the envelope uses normalized OUTPUT time; a follower scans input
 // monotonically, independently of the selected freeze position.
 struct FrameMod {
-    Effect values;ModState states[3]{};
+    Effect values;ModState states[max_parameters]{};
     unsigned rate;std::size_t inLength,outLength,previous=0;
     bool follower=false;
     FrameMod(Effect e,unsigned r,std::size_t n,std::size_t out) noexcept:values(e),rate(r),inLength(n),outLength(out){
@@ -479,7 +480,7 @@ struct FrameMod {
                 s.env=level+coeff*(s.env-level);
             }
             const float v=s.evaluate(center,outLength,rate);
-            if(m.parameter==0)values.a=v;else if(m.parameter==1)values.b=v;else values.c=v;
+            values.parameter(m.parameter)=v;
         }
         previous=center;return true;
     }
@@ -898,6 +899,98 @@ Status spectral_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,Spectral
     }
     return check_finite(x,h);
 }
+// A classic channel vocoder: logarithmic analysis and synthesis bands,
+// shared RBJ bandpass coefficients, block-rate peak envelopes, linear gain ramps.
+// No FFT or clip-sized scratch; trig and filter setup outside the sample hot path.
+struct VoiceBand {
+    float cosine=0,sine=0,b=0,a1=0,a2=0,az1=0,az2=0,sz1=0,sz2=0;
+    float peak=0,env=0,gain=0,delta=0;
+    float run(float v,float& z1,float& z2) const noexcept {
+        const float feed=b*v,y=feed+z1;
+        z1=z2-a1*y;z2=-feed-a2*y;return y;
+    }
+    void configure(float q) noexcept {
+        const float alpha=sine/(2*q),inv=1/(1+alpha);
+        b=alpha*inv;a1=-2*cosine*inv;a2=(1-alpha)*inv;
+    }
+};
+float poly_blep(float phase,float step) noexcept {
+    if(phase<step){const float t=phase/step;return t+t-t*t-1;}
+    if(phase>1-step){const float t=(phase-1)/step;return t*t+t+t+1;}
+    return 0;
+}
+float carrier_wave(unsigned shape,float& phase,float step) noexcept {
+    const float p=phase;phase+=step;if(phase>=1)phase-=1;
+    if(shape==0)return 2*p-1-poly_blep(p,step);
+    const float duty=shape==1?.5f:.25f;
+    const float shifted=p>=duty?p-duty:p+1-duty;
+    return (p<duty?1.f:-1.f)-(2*duty-1)+poly_blep(p,step)-poly_blep(shifted,step);
+}
+Status vocoder(Buffer& x,Effect e,const Hooks& h) noexcept {
+    const auto n=static_cast<unsigned>(e.a),rate=x.rate,shape=static_cast<unsigned>(e.c);
+    constexpr unsigned maxBands=24;
+    VoiceBand bands[maxBands]{};
+    const float low=100,high=std::min(8000.f,rate*.4f),logRange=std::log(high/low);
+    const float spacing=logRange/(n-1),qBase=1.f/(2*std::sinh(spacing*.5f));
+    for(unsigned j=0;j<n;++j){
+        const float w=2*pi*low*std::exp(spacing*j)/rate;
+        bands[j].cosine=std::cos(w);bands[j].sine=std::sin(w);
+    }
+    const unsigned block=std::max(1u,rate/1000u);
+    const float invBlock=1.f/block,ratioToBand=std::log(2.f)/(12*spacing);
+    float attack=0,release=0,lastAttack=-1,lastRelease=-1,lastWidth=-1;
+    const float invRate=1.f/rate;
+    float phase=0,phase2=.25f,step=e.b*invRate,lastSpread=-1,detune=1;
+    unsigned untilTick=0;
+    float hpState=0,noiseState=0;
+    const float hp=1-std::exp(-2*pi*std::min(2500.f,rate*.3f)/rate);
+    const float mix=e.wetMix*.01f;
+    uint32_t rng=0x9e3779b9u;
+    ModRuntime mod(e,rate,x.count);
+    return transform(x,h,[&](float v,std::size_t i){
+        const Effect& p=e.modulationCount?mod.at(i,v):e;
+        if(!untilTick){
+            untilTick=block;
+            if(p.parameter(4)!=lastAttack){lastAttack=p.parameter(4);attack=1-std::exp(-1000.f*block/(lastAttack*rate));}
+            if(p.parameter(5)!=lastRelease){lastRelease=p.parameter(5);release=1-std::exp(-1000.f*block/(lastRelease*rate));}
+            if(p.parameter(7)!=lastWidth){
+                lastWidth=p.parameter(7);
+                for(unsigned j=0;j<n;++j)bands[j].configure(std::clamp(qBase/lastWidth,.3f,24.f));
+            }
+            if(p.parameter(3)!=lastSpread){lastSpread=p.parameter(3);detune=std::exp2(lastSpread/1200.f);}
+            // Freeze captures the first 60 ms if enabled from the start.
+            const float tracking=i<rate*60/1000?1.f:1-p.parameter(9);
+            for(unsigned j=0;j<n;++j){
+                auto& b=bands[j];b.env+=(b.peak-b.env)*(b.peak>b.env?attack:release)*tracking;b.peak=0;
+            }
+            for(unsigned j=0;j<n;++j){
+                const float source=wet_mix(static_cast<float>(j),static_cast<float>(n-1-j),p.parameter(10))-p.parameter(6)*ratioToBand;
+                float target=0;
+                if(source>=0&&source<=n-1){
+                    const auto k=static_cast<unsigned>(source);
+                    target=wet_mix(bands[k].env,bands[std::min(k+1,n-1)].env,source-k);
+                }
+                bands[j].delta=(target-bands[j].gain)*invBlock;
+            }
+        }
+        // Oscillator phase is continuous across modulation updates.
+        --untilTick;
+        step=p.b*invRate;const float step2=step*detune;
+        const float noise=static_cast<float>(random_next(rng)>>8)*(2.f/16777216.f)-1.f;
+        float carrier=shape==3?noise:carrier_wave(shape,phase,step);
+        if(shape!=3&&lastSpread>0)carrier=.5f*(carrier+carrier_wave(shape,phase2,step2));
+        hpState+=hp*(v-hpState);noiseState+=hp*(noise-noiseState);
+        float out=0;
+        for(unsigned j=0;j<n;++j){
+            auto& b=bands[j];b.peak=std::max(b.peak,std::abs(b.run(v,b.az1,b.az2)));
+            b.gain=std::max(0.f,b.gain+b.delta);
+            out+=b.run(carrier,b.sz1,b.sz2)*b.gain;
+        }
+        // High-passed speech excites the noise carrier for fricatives.
+        out=out*1.5f+p.parameter(8)*std::abs(v-hpState)*(noise-noiseState);
+        return wet_mix(v,out,mix);
+    });
+}
 Status apply_modulated(Buffer& x,Effect e,const Hooks& h) noexcept {
     const auto rate=x.rate;
     switch(e.kind){
@@ -1020,11 +1113,12 @@ bool already_finite(Kind k) noexcept {
     case Kind::Comb:case Kind::Diffusion:case Kind::Reverb:case Kind::Gate:case Kind::Compressor:
     case Kind::Limiter:case Kind::Transient:case Kind::Fade:
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
-    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:case Kind::EventShuffle:case Kind::EventRepeat:case Kind::EventStutter:case Kind::EventReverse:return true;
+    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:case Kind::EventShuffle:case Kind::EventRepeat:case Kind::EventStutter:case Kind::EventReverse:case Kind::Vocoder:return true;
     }
     return false;
 }
 Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
+    if(e.kind==Kind::Vocoder)return vocoder(x,e,h);
     if(e.modulationCount)return apply_modulated(x,e,h);
     auto* a=x.data; const auto rate=x.rate; const std::size_t n=x.count;
     switch(e.kind) {
@@ -1328,7 +1422,7 @@ Status apply(Buffer& x,Buffer s,Effect e,const Hooks& h) noexcept {
             return v*(1+e.a*difference);
         });
     }
-    case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:case Kind::EventShuffle:case Kind::EventRepeat:case Kind::EventStutter:case Kind::EventReverse:return Status::Invalid;
+    case Kind::Vocoder:case Kind::PaulStretch:case Kind::SpectralFreeze:case Kind::SpectralSmear:case Kind::FormantShift:case Kind::PhaseVocoder:case Kind::Wsola:case Kind::EventShuffle:case Kind::EventRepeat:case Kind::EventStutter:case Kind::EventReverse:return Status::Invalid;
     case Kind::TimeStretch:case Kind::PitchShift:case Kind::GrainCloud:case Kind::GrainFreeze:
         return grain_render(x,s,e,h);
     case Kind::Fade: {
@@ -1353,6 +1447,7 @@ bool modulatable(Kind k,unsigned p) noexcept {
     case Kind::WaveShape:case Kind::HardClip:case Kind::Bitcrusher:case Kind::RateReduce:
     case Kind::Wavefolder:case Kind::Rectifier:case Kind::Slew:case Kind::Phaser:return true;
     case Kind::PaulStretch:case Kind::PhaseVocoder:case Kind::EventReverse:return p==2;
+    case Kind::Vocoder:return true; // integer topology/shape excluded above
     case Kind::Wsola:return p==1;
     case Kind::SpectralFreeze:return p==0;
     case Kind::SpectralSmear:case Kind::FormantShift:return p==0||p==2;
@@ -1362,9 +1457,9 @@ bool modulatable(Kind k,unsigned p) noexcept {
 std::size_t workspace_samples(const Effect& e,unsigned rate) noexcept {
     if(e.bypass||e.wetMix==0||!supported_rate(rate))return 0;
     const auto* d=descriptor(e.kind);if(!d)return 0;
-    const float v[]={e.a,e.b,e.c};
+    
     for(unsigned i=0;i<d->parameterCount;++i){
-        const auto& p=d->parameters[i];if(!std::isfinite(v[i])||v[i]<p.minimum||v[i]>p.maximum)return 0;
+        const auto& p=d->parameters[i];if(!std::isfinite(e.parameter(i))||e.parameter(i)<p.minimum||e.parameter(i)>p.maximum)return 0;
     }
     return event_kind(e.kind)?event_workspace(e,0):spectral_kind(e.kind)?spectral_workspace(e,rate,0):e.kind==Kind::Wsola?3*wsola_points(e,rate,max_buffer_samples):local_workspace(e,rate);
 }
@@ -1392,13 +1487,13 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
         if(!d) return Status::Invalid;
         if(!std::isfinite(e.wetMix)||e.wetMix<0||e.wetMix>100)return Status::Invalid;
         if(e.bypass||e.wetMix==0) continue;
-        const float values[]={e.a,e.b,e.c};
+        
         for(unsigned i=0;i<d->parameterCount;++i){
-            const auto& p=d->parameters[i]; const auto v=values[i];
+            const auto& p=d->parameters[i]; const auto v=e.parameter(i);
             const float maximum=p.nyquistBound?std::min(p.maximum,rate*0.49f):p.maximum;
             if(!std::isfinite(v)||v<p.minimum||v>maximum||(p.integer&&std::floor(v)!=v)) return Status::Invalid;
         }
-        if(e.modulationCount>3||(e.modulationCount&&!e.modulation))return Status::Invalid;
+        if(e.modulationCount>max_parameters||(e.modulationCount&&!e.modulation))return Status::Invalid;
         unsigned seen=0;
         for(unsigned j=0;j<e.modulationCount;++j){
             const auto& m=e.modulation[j];
@@ -1436,7 +1531,7 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
             }
             peak=std::max(peak,n);
             const auto dryCount=n;
-            const auto required=required_workspace(e,rate,n)+(e.wetMix<100?n:0);
+            const auto required=required_workspace(e,rate,n)+(e.wetMix<100&&e.kind!=Kind::Vocoder?n:0);
             if(required>scratchLimit)return Status::CapacityExceeded;
             scratch=std::max(scratch,required);
             if(e.kind==Kind::Crop) n=crop_last(n,e.b)-crop_first(n,e.a);
@@ -1516,7 +1611,7 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
         const auto effect=fold_mix(chain[j]);
         const auto baseWorkspace=required_workspace(effect,x.rate,x.count);
         const auto dryCount=x.count;
-        const bool blend=effect.wetMix<100&&dryCount>0;
+        const bool blend=effect.wetMix<100&&effect.kind!=Kind::Vocoder&&dryCount>0;
         const auto workspace=baseWorkspace+(blend?dryCount:0);
         // Keep the dry snapshot after the existing node workspace, which remains
         // reusable. Endpoint bypasses need no extra memory or blend pass.

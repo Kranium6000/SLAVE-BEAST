@@ -12,12 +12,13 @@ constexpr float max_samples_peak = 1.0f;
 
 enum class Kind { Gain, Reverse, Ring, Echo, Rate, Crop, Lowpass, Highpass, Allpass, PeakEq, WaveShape, Normalize, Repeat, Stutter, Slice, Shuffle, PingPong, HardClip, Bitcrusher, RateReduce, Wavefolder, Rectifier, Slew,
     Chebyshev, Bias, Bandpass, Notch, LowShelf, HighShelf, DCBlock, Tremolo,
-    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade, TimeStretch, PitchShift, GrainCloud, GrainFreeze, PaulStretch, SpectralFreeze, SpectralSmear, FormantShift, Wsola, PhaseVocoder, EventShuffle, EventRepeat, EventStutter, EventReverse };
+    Chorus, Vibrato, Flanger, Phaser, Comb, Diffusion, Reverb, Gate, Compressor, Limiter, Transient, Fade, TimeStretch, PitchShift, GrainCloud, GrainFreeze, PaulStretch, SpectralFreeze, SpectralSmear, FormantShift, Wsola, PhaseVocoder, EventShuffle, EventRepeat, EventStutter, EventReverse, Vocoder };
 // Caller-owned, optional lanes; no allocations or per-effect lane storage when static.
 // Absolute output range in native parameter units (from/to may be inverted).
 enum class ModSource { Envelope, Sine, Triangle, Saw, Square, RandomHold, RandomSmooth, Follower };
 enum class ModCurve { Linear, Smooth, Exponential };
 constexpr unsigned max_mod_points=16;
+constexpr unsigned max_parameters=11;
 struct ModPoint { float time=0, value=0; }; // normalized time and source value
 struct ModLane {
     unsigned parameter=0;
@@ -33,11 +34,15 @@ struct Effect {
     Kind kind; float a=0, b=0, c=0; bool bypass=false;
     const ModLane* modulation=nullptr; unsigned modulationCount=0;
     float wetMix=100.f; // percent, linear parallel blend, 0 skips DSP
+    // Additional controls, appended to preserve existing aggregate initialization.
+    float extra[max_parameters-3]{};
+    float& parameter(unsigned i) noexcept {return i==0?a:i==1?b:i==2?c:extra[i-3];}
+    float parameter(unsigned i) const noexcept {return i==0?a:i==1?b:i==2?c:extra[i-3];}
 };
 struct Buffer { float* data; std::size_t count; std::size_t capacity; unsigned rate = sample_rate; };
 enum class Status { Ok, Invalid, CapacityExceeded, Cancelled, NonFinite };
 struct Parameter { const char* id; const char* unit; float minimum; float maximum; float initial; bool nyquistBound; bool integer = false; };
-struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[3]; bool changesLength; bool wholeBuffer; };
+struct Descriptor { Kind kind; const char* id; const char* category; unsigned version; unsigned parameterCount; Parameter parameters[max_parameters]; bool changesLength; bool wholeBuffer; };
 struct NodeMetrics { std::size_t index; Kind kind; std::size_t inputSamples; std::size_t outputSamples; uint64_t elapsedUs; bool measured; Status status; std::size_t scratchSamples = 0; unsigned fftSize = 0; std::size_t fftForwardFrames = 0, fftInverseFrames = 0; std::size_t wsolaFrames = 0, wsolaComparisons = 0, wsolaFilterTaps = 0; unsigned eventSlices = 0; std::size_t eventAnalysisSamples = 0, eventJoins = 0; std::size_t blendSamples = 0; };
 struct Hooks {
     void* user = nullptr;

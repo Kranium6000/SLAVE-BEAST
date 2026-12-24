@@ -72,5 +72,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert n["eventSlices"]>=1 and n["eventBoundaries"][-1]==n["inputSamples"]
         assert result["eventAnalysisSamples"]==n["eventAnalysisSamples"]>=n["inputSamples"]*2
         assert n["scratchSamples"]==257 and n["outputSamples"]==2*n["inputSamples"]
+        previous=0
+        for bands in (4,12,24):
+            cmd=[renderer,str(d/"in.wav"),str(d/"out.wav"),"--rate",str(rate),
+                 "--no-trim","--fx",f"vocoder:bands={bands},wetMix=50","--overwrite"]
+            m=json.loads(subprocess.check_output(cmd,text=True))
+            node=m["nodes"][0]
+            assert node["vocoderBands"]==bands and node["scratchSamples"]==0 and node["blendSamples"]==0
+            result=estimate(m,trim=False)
+            time=result["scenarios"]["middle"]["nodes"][0]["ms"]
+            assert time>previous
+            previous=time
 print("ESP scenario accounting: all six sample rates passed.")
 

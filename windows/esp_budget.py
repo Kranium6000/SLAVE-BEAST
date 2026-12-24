@@ -13,6 +13,7 @@ GROUPS = [
     ("timeStretch pitchShift grainCloud grainFreeze", (80, 160, 320)),
     ("paulStretch spectralFreeze spectralSmear formantShift", (12,24,48)),
     ("phaseVocoder", (12,24,48)),
+    ("vocoder", (55,110,220)),
     ("wsola", (32,64,128)),
     ("eventShuffle eventRepeat eventStutter eventReverse", (12,24,48)),
 ]
@@ -91,6 +92,11 @@ def estimate(m, *, trim=True, clock=CLOCK):
             cycles += node["scratchSamples"] * copy
             cycles += node.get("blendSamples",0)*(12,24,48)[i]
             lanes=node.get("modulationLanes",0)
+            if name=="vocoder":
+                bands=node.get("vocoderBands",24)
+                # Two specialized bandpasses plus envelope and gain per band.
+                cycles += count*bands*(22,44,88)[i]
+                cycles += math.ceil(count/max(1,rate//1000))*bands*(100,200,400)[i]
             fft_size=node.get("fftSize",0)
             if fft_size:
                 forward=node["fftForwardFrames"]
@@ -135,7 +141,7 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "kernel": 64*64*4+16,
         "automationLanes": sum(node.get("modulationLanes",0) for node in m["nodes"])*172,
     }
-    return {"model": "uncalibrated-scenarios-v7", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v8", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
             "eventAnalysisSamples":sum(node.get("eventAnalysisSamples",0) for node in m["nodes"]),
             "fftButterflies": fft_butterflies,"wsolaComparisons":sum(n.get("wsolaComparisons",0) for n in m["nodes"]),"wsolaFilterTaps":sum(n.get("wsolaFilterTaps",0) for n in m["nodes"]),"srcTaps": taps, "srcMacs": in_macs+out_macs, "srcPairAdds": in_pairs+out_pairs, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,

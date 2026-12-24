@@ -60,7 +60,7 @@ Effect effect(const std::string& spec){
     const Descriptor* d=nullptr;
     for(std::size_t j=0;j<n;++j)if(id==ds[j].id){d=&ds[j];break;}
     if(!d)throw std::runtime_error("Unknown module: "+id);
-    float p[3]{};bool already[3]{};float wetMix=100;bool mixSeen=false;
+    float p[max_parameters]{};bool already[max_parameters]{};float wetMix=100;bool mixSeen=false;
     for(unsigned j=0;j<d->parameterCount;++j)p[j]=d->parameters[j].initial;
     if(colon!=std::string::npos){
         std::size_t start=colon+1;
@@ -82,7 +82,7 @@ Effect effect(const std::string& spec){
             start=comma+1;if(start==spec.size())throw std::runtime_error("Trailing comma in parameter list");
         }
     }
-    Effect e{d->kind,p[0],p[1],p[2],bypass};e.wetMix=wetMix;return e;
+    Effect e{d->kind,p[0],p[1],p[2],bypass};for(unsigned j=3;j<d->parameterCount;++j)e.parameter(j)=p[j];e.wetMix=wetMix;return e;
 }
 std::vector<std::string> split(const std::string& str,char separator){
     std::vector<std::string> fields;std::size_t start=0;
@@ -172,7 +172,7 @@ Settings parse(const std::vector<std::string>& argv){
         else if(opt=="--fx"){if(c.chain.size()==max_chain_nodes)throw std::runtime_error("Too many modules");c.chain.push_back(effect(value()));c.lanes.emplace_back();}
         else if(opt=="--mod"){
             if(c.chain.empty())throw std::runtime_error("--mod needs a preceding --fx");
-            auto& lane=c.lanes.back();if(lane.size()>=3)throw std::runtime_error("Too many modulation lanes");
+            auto& lane=c.lanes.back();if(lane.size()>=max_parameters)throw std::runtime_error("Too many modulation lanes");
             auto m=modulation(c.chain.back().kind,value());
             for(const auto& old:lane)if(old.parameter==m.parameter)throw std::runtime_error("Duplicate modulation target");
             lane.push_back(m);
@@ -190,7 +190,7 @@ Settings parse(const std::vector<std::string>& argv){
                 if(v<0||v>=c.chain.size()||std::floor(v)!=v)throw std::runtime_error("Invalid modulation node index");
                 const auto idx=static_cast<std::size_t>(v);
                 auto& lanes=c.lanes[idx];
-                if(lanes.size()>=3)throw std::runtime_error("Too many modulation lanes");
+                if(lanes.size()>=max_parameters)throw std::runtime_error("Too many modulation lanes");
                 auto m=modulation(c.chain[idx].kind,line.substr(sep+1));
                 for(const auto& old:lanes)if(old.parameter==m.parameter)throw std::runtime_error("Duplicate modulation target");
                 lanes.push_back(m);
@@ -288,7 +288,7 @@ void metrics_json(std::ostream& out,const Settings& c,const Metrics& m){
         out<<"{\"index\":"<<n.index<<",\"id\":\""<<name(n.kind)<<"\",\"inputSamples\":"<<n.inputSamples
            <<",\"wetMix\":"<<c.chain[n.index].wetMix<<",\"blendSamples\":"<<n.blendSamples
            <<",\"outputSamples\":"<<n.outputSamples<<",\"elapsedMs\":"<<n.elapsedUs/1000.0<<",\"scratchSamples\":"<<n.scratchSamples<<",\"modulationLanes\":"<<c.chain[n.index].modulationCount<<",\"fftSize\":"<<n.fftSize<<",\"fftForwardFrames\":"<<n.fftForwardFrames<<",\"fftInverseFrames\":"<<n.fftInverseFrames<<",\"wsolaFrames\":"<<n.wsolaFrames<<",\"wsolaComparisons\":"<<n.wsolaComparisons<<",\"wsolaFilterTaps\":"<<n.wsolaFilterTaps
-           <<",\"eventSlices\":"<<n.eventSlices<<",\"eventAnalysisSamples\":"<<n.eventAnalysisSamples<<",\"eventJoins\":"<<n.eventJoins<<",\"eventBoundaries\":[";
+           <<",\"eventSlices\":"<<n.eventSlices<<",\"eventAnalysisSamples\":"<<n.eventAnalysisSamples<<",\"eventJoins\":"<<n.eventJoins<<",\"vocoderBands\":"<<(n.kind==Kind::Vocoder?c.chain[n.index].a:0)<<",\"eventBoundaries\":[";
         bool firstCut=true;for(auto cut:m.eventMaps[n.index]){if(!firstCut)out<<',';firstCut=false;out<<cut;}
         out<<"]}";
     }

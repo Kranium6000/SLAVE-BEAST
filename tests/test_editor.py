@@ -16,7 +16,7 @@ import capture
 renderer = str(Path(sys.argv[1]).resolve())
 rates, modules = model.catalog(renderer, require_preview=True)
 bank = model.read_bank(model.ROOT / "docs" / "PRESET_EXAMPLE.json", rates, modules)
-assert len(bank["buttons"]) == 6 and len(modules) == 57
+assert len(bank["buttons"]) == 6 and len(modules) == 58
 assert model.bounds(modules["peakEq"]["parameters"][0], 8000)[1] == 3920
 assert model.new_node("rate", modules, 24000)["ratio"] == 1
 assert all(model.new_node(kind,modules,24000)["wetMix"]==100 for kind in modules)

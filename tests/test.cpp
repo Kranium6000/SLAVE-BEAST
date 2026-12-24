@@ -59,9 +59,9 @@ void parallel_mix_and_rms(){
     std::size_t count=0;const auto* ds=descriptors(count);
     const TailConfig noTail{0,0};unsigned fused=0;
     for(std::size_t i=0;i<count;++i){
-        const auto& d=ds[i];float p[3]{};
+        const auto& d=ds[i];float p[max_parameters]{};
         for(unsigned j=0;j<d.parameterCount;++j)p[j]=d.parameters[j].nyquistBound?std::min(d.parameters[j].initial,rate*.49f):d.parameters[j].initial;
-        Effect e{d.kind,p[0],p[1],p[2]};
+        Effect e{d.kind,p[0],p[1],p[2]};for(unsigned k=3;k<d.parameterCount;++k)e.parameter(k)=p[k];
         auto render=[&](float mix,ChainPlan& plan){
             e.wetMix=mix;
             assert(plan_chain(n,cap,rate,&e,1,plan,{},noTail)==Status::Ok);
@@ -100,13 +100,40 @@ void parallel_mix_and_rms(){
     assert(process(limiter.audio,limiter.scratch,&e,1)==Status::Ok);
     assert(std::abs(limiter.audio.data[0]-1.f)<.0001f);
 }
+void vocoder_tests(unsigned rate){
+    const auto n=rate/2;
+    Effect e{Kind::Vocoder,12,110,0};
+    e.parameter(4)=6;e.parameter(5)=65;e.parameter(7)=1;e.parameter(8)=.3f;
+    Buffer none{nullptr,0,0,rate};
+    Fixture f(rate,n,n),g(rate,n,n);
+    assert(process(f.audio,none,&e,1)==Status::Ok&&rms(f.audio)==0);
+    tone(f.audio,440);tone(g.audio,440);
+    assert(process(f.audio,none,&e,1)==Status::Ok);
+    assert(process(g.audio,none,&e,1)==Status::Ok);
+    assert(f.samples==g.samples&&rms(f.audio,n/2)>.005f);
+    tone(g.audio,440);e.c=3;
+    assert(process(g.audio,none,&e,1)==Status::Ok&&g.samples!=f.samples);
+    e.a=24;e.c=1;e.wetMix=35;
+    ModLane lanes[4]{};
+    for(unsigned j=0;j<4;++j){auto& m=lanes[j];m.parameter=j==0?1:j+2;m.pointCount=2;
+        m.points[0]={0,0};m.points[1]={1,1};}
+    lanes[0].from=70;lanes[0].to=200;
+    lanes[1].from=0;lanes[1].to=80;
+    lanes[2].from=1;lanes[2].to=40;
+    lanes[3].from=5;lanes[3].to=150;
+    e.modulation=lanes;e.modulationCount=4;
+    tone(g.audio,440);ChainPlan plan{};
+    assert(plan_chain(n,n,rate,&e,1,plan)==Status::Ok&&plan.scratchSamples==0);
+    assert(process(g.audio,none,&e,1)==Status::Ok);
+    e.a=25;assert(plan_chain(n,n,rate,&e,1,plan)==Status::Invalid);
+}
 void registry_test(){
     std::size_t n=0;const auto* d=descriptors(n);
-    assert(n==57);
+    assert(n==58);
     std::set<std::string> ids;
     for(std::size_t i=0;i<n;++i){
         assert(ids.insert(d[i].id).second);
-        assert(d[i].version>0&&d[i].parameterCount<=3&&std::string(name(d[i].kind))==d[i].id);
+        assert(d[i].version>0&&d[i].parameterCount<=max_parameters&&std::string(name(d[i].kind))==d[i].id);
         for(unsigned j=0;j<d[i].parameterCount;++j){
             auto& p=d[i].parameters[j]; assert(p.minimum<=p.initial&&p.initial<=p.maximum);
         }
@@ -270,7 +297,7 @@ void expanded_tests(unsigned rate){
         const auto& d=ds[k];
         if(d.category==std::string("spectral")||d.kind==Kind::Wsola||d.kind==Kind::EventReverse)continue; // dedicated preflight tests below
         for(int variant=-1;variant<=static_cast<int>(2*d.parameterCount);++variant){
-            float p[3]={};
+            float p[max_parameters]={};
             for(unsigned j=0;j<d.parameterCount;++j){
                 const auto& param=d.parameters[j];
                 const float hi=param.nyquistBound?std::min(param.maximum,rate*.49f):param.maximum;
@@ -278,7 +305,7 @@ void expanded_tests(unsigned rate){
                 if(variant>=0&&static_cast<unsigned>(variant/2)==j)
                     p[j]=(variant&1)?hi:param.minimum;
             }
-            const Effect e{d.kind,p[0],p[1],p[2]};
+            Effect e{d.kind,p[0],p[1],p[2]};for(unsigned k=3;k<d.parameterCount;++k)e.parameter(k)=p[k];
             Fixture f(rate,rate/5,rate*3);
             tone(f.audio,440,.25f);
             TailResult tail{};
@@ -398,14 +425,14 @@ void modulation_tests(unsigned rate){
         for(unsigned k=0;k<d.parameterCount;++k){
             if(!modulatable(d.kind,k))continue;
             ++targets;
-            float vals[3]={};
+            float vals[max_parameters]={};
             for(unsigned p=0;p<d.parameterCount;++p){
                 const auto& q=d.parameters[p];vals[p]=q.nyquistBound?std::min(q.initial,rate*.49f):q.initial;
             }
             const auto& p=d.parameters[k];
             const float hi=p.nyquistBound?std::min(p.maximum,rate*.49f):p.maximum;
             auto mod=ramp(k,p.minimum,hi);
-            Effect e{d.kind,vals[0],vals[1],vals[2],false,&mod,1};
+            Effect e{d.kind,vals[0],vals[1],vals[2],false,&mod,1};for(unsigned k=3;k<d.parameterCount;++k)e.parameter(k)=vals[k];
             Fixture f(rate,n,rate*2);tone(f.audio,317,.2f);
             ChainPlan plan{};
             assert(plan_chain(n,f.audio.capacity,rate,&e,1,plan)==Status::Ok);
@@ -414,7 +441,7 @@ void modulation_tests(unsigned rate){
             for(std::size_t z=0;z<f.audio.count;++z)assert(std::isfinite(f.samples[z]));
         }
     }
-    assert(targets==42);
+    assert(targets==51);
     // Exact envelope endpoints and multi-point peak; works even if base is static identity.
     auto gain=ramp(0,0,2);gain.pointCount=3;gain.points[1]={.5f,1};gain.points[2]={1,0};
     Effect g{Kind::Gain,1,0,0,false,&gain,1};
@@ -893,7 +920,7 @@ void bench(unsigned rate){
 }
 int main(){
     core();registry_test();parallel_mix_and_rms();src_equivalence();conversion();hooks_test();fft_tests();
-    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);event_tests(rate);}
+    for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){vocoder_tests(rate);trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);event_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);
 }

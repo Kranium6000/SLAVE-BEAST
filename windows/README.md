@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.12.6
+# SLAVE BEAST — Chain Editor 0.12.7
 
 Offline Windows editor. No ESP required.
 
@@ -217,3 +217,7 @@ Reproduce with:
 g++ -std=c++17 -O3 -I dsp dsp/engine.cpp tests/benchmark_optimization.cpp -o opt-bench
 ./opt-bench
 ```
+
+## Editor 0.12.7 — channel vocoder
+
+Voice / Vocoder → Vocoder is a 4–24 band logarithmic filterbank, not the existing FFT phase vocoder. The carrier is saw (0), square (1), pulse (2), or noise (3); optional detune adds a second oscillator. Attack, release, carrier frequency, detune, bandwidth, formant shift, unvoiced noise, freeze and reversed band mapping support automation. Freeze holds the captured envelope after the initial 60 ms. Unvoiced noise follows the current input independently. Mix is fused into the sample loop. No clip-sized scratch or per-frame FFT; fixed stack filter state. The ESP budget scales with band count and automation; it remains uncalibrated. External carrier input is not implemented (mono engine).
