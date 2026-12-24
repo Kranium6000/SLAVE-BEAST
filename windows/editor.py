@@ -25,16 +25,33 @@ import paths
 import updater
 from version import APP_VERSION
 
-BG = "#101113"
-PANEL = "#181a1d"
-SURFACE = "#222529"
-BORDER = "#34373d"
-FG = "#eef0f1"
-DIM = "#a0a5ae"
-ACCENT = "#a93d4e"
-WET = "#ec7885"
-DRY = "#8abdc0"
-WARN = "#d6ac6f"
+# Shared neutral surfaces, bone-white type and a single restrained brand accent.
+BG = "#101012"
+PANEL = "#19191c"
+SURFACE = "#25252a"
+BORDER = "#34343a"
+FG = "#f0eee9"
+DIM = "#b0afb6"
+ACCENT = "#a73953"
+WET = "#f09aad"
+DRY = "#8bbdeb"
+WARN = "#efbd70"
+OVER = "#f091b5"
+SELECTED = "#373039"
+FOCUS = "#cbb3c0"
+MOTION_MS = 140
+
+def system_motion_enabled():
+    """Respect Windows' accessibility animation preference; no OS dependency."""
+    if os.name!="nt":return True
+    try:
+        import ctypes
+        enabled=ctypes.c_int()
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042,0,ctypes.byref(enabled),0):
+            return bool(enabled.value)
+    except (AttributeError,OSError):
+        pass
+    return True
 TRANSPORT_TAG = "SlaveBeastTransport"
 FONT = "Segoe UI"
 NAMES = {"gain":"Gain", "reverse":"Reverse", "ring":"Ring Mod", "echo":"Echo",
@@ -74,7 +91,7 @@ def fmt(value):
 class Waves(tk.Canvas):
     """Two true min/max envelopes on a shared time axis; fixed full-scale amplitude."""
     def __init__(self, parent):
-        super().__init__(parent, height=142, bg=PANEL, highlightthickness=0)
+        super().__init__(parent, height=124, bg=PANEL, highlightthickness=0)
         self.input = None
         self.output = None
         self.bind("<Configure>", lambda _: self.draw())
@@ -176,6 +193,48 @@ class Slider(tk.Canvas):
         return self.change(self.variable.get()+value)
 
 
+class BudgetMeter(tk.Canvas):
+    """Text carries the exact state; the bar only visualizes its fraction."""
+    def __init__(self,parent):
+        super().__init__(parent,height=8,bg=PANEL,highlightthickness=0)
+        self.value=0.0
+        self.target=0.0
+        self.color=DRY
+        self.motion=system_motion_enabled()
+        self.job=None
+        self.bind("<Configure>",lambda _:self.draw())
+        self.bind("<Destroy>",self.dispose)
+    def dispose(self,event):
+        if event.widget is self and self.job is not None:
+            self.after_cancel(self.job)
+            self.job=None
+    def draw(self):
+        self.delete("all")
+        w=max(1,self.winfo_width())
+        self.create_rectangle(0,1,w,7,fill=BORDER,outline="")
+        if self.value>0:
+            self.create_rectangle(0,1,w*self.value,7,fill=self.color,outline="")
+    def show(self,value,color,animate=True):
+        target=max(0.0,min(1.0,value))
+        if self.target==target and self.color==color:return
+        if self.job is not None:
+            self.after_cancel(self.job)
+            self.job=None
+        self.target,self.color=target,color
+        if not animate or not self.motion or target==0 or not self.winfo_ismapped():
+            self.value=target
+            self.draw()
+            return
+        start=self.value
+        began=time.monotonic()
+        def step():
+            t=min(1,(time.monotonic()-began)*1000/MOTION_MS)
+            self.value=start+(target-start)*(1-(1-t)**3)
+            self.draw()
+            self.job=self.after(16,step) if t<1 else None
+        step()
+
+
 class ScrollPanel(ttk.Frame):
     """Inspector scrolling stays local, including when hovering its child widgets."""
     def __init__(self,parent):
@@ -252,6 +311,7 @@ class Editor:
         self.capture_path = Path(self.work.name) / "recording.wav"
         self.refreshing = False
         self.parameter_controls = {}
+        self.budget_prediction = None
         self.drag_origin = None
         self.chain_menu = None
         self.build()
@@ -295,30 +355,38 @@ class Editor:
                         bordercolor=BORDER, troughcolor=BG, font=(FONT,10))
         style.configure("Panel.TFrame", background=PANEL)
         style.configure("Panel.TLabel", background=PANEL)
+        style.configure("Title.TLabel",background=PANEL,font=(FONT,12,"bold"))
+        style.configure("Meta.TLabel",background=PANEL,foreground=DIM,font=(FONT,9))
+        style.configure("BudgetValue.TLabel",background=PANEL,font=(FONT,11,"bold"))
+        style.configure("Link.TButton",background=PANEL,foreground=DIM,padding=(4,2),
+                        font=(FONT,9),borderwidth=0,relief="flat")
+        style.map("Link.TButton",background=[("active",SURFACE),("disabled",PANEL)],
+                  foreground=[("disabled","#717078"),("active",FG)])
         style.configure("Section.TLabel",background=PANEL,foreground=DIM,font=(FONT,10,"bold"))
         style.configure("Small.TButton",padding=(7,3),font=(FONT,9))
         style.configure("Text.TButton",background=PANEL,foreground=FG,padding=(4,4),
                         anchor="w",font=(FONT,10))
         style.configure("Warn.TLabel",background=PANEL,foreground=WARN,font=(FONT,9))
-        style.configure("Budget.Horizontal.TProgressbar",background=DRY,troughcolor=BORDER,
-                        bordercolor=PANEL,lightcolor=DRY,darkcolor=DRY,thickness=5)
-        style.configure("Over.Horizontal.TProgressbar",background=WARN,troughcolor=BORDER,
-                        bordercolor=PANEL,lightcolor=WARN,darkcolor=WARN,thickness=5)
-        style.configure("TScrollbar",background=SURFACE,troughcolor=PANEL,bordercolor=PANEL,
-                        arrowcolor=DIM)
+        style.configure("TScrollbar",background=BORDER,troughcolor=PANEL,bordercolor=PANEL,
+                        arrowcolor=DIM,lightcolor=BORDER,darkcolor=BORDER,arrowsize=10,
+                        relief="flat",borderwidth=0)
+        style.map("TScrollbar",background=[("active","#5b5861")])
         style.configure("Dim.TLabel", background=PANEL, foreground=DIM)
         style.configure("TButton", background=SURFACE, padding=(10,6), relief="flat", borderwidth=0)
-        style.map("TButton", background=[("active", "#34383f"), ("disabled", PANEL)],
-                  foreground=[("disabled", "#636b78")])
+        style.map("TButton", background=[("disabled",PANEL),("pressed","#40323a"),("active","#36343b")],
+                  foreground=[("disabled","#77757d")],bordercolor=[("focus",FOCUS)])
         style.configure("Accent.TButton", background=ACCENT, foreground="white")
-        style.map("Accent.TButton", background=[("active", "#d34b60"), ("disabled", PANEL)])
+        style.map("Accent.TButton", background=[("disabled",PANEL),("pressed","#862b41"),("active","#bd4b66")])
         style.configure("TCheckbutton", background=PANEL, padding=4)
         style.configure("TCombobox", selectbackground=SURFACE, selectforeground=FG)
         style.map("TCombobox", fieldbackground=[("readonly", SURFACE)])
-        style.configure("TEntry", insertcolor=FG, padding=5)
+        style.configure("TEntry",insertcolor=FG,padding=(7,4),relief="flat",
+                        lightcolor=SURFACE,darkcolor=SURFACE)
+        style.map("TEntry",bordercolor=[("focus",FOCUS)])
         style.configure("Treeview", background=PANEL, fieldbackground=PANEL,
-                        rowheight=34, borderwidth=0)
-        style.map("Treeview", background=[("selected", "#3a2a31")])
+                        rowheight=32,borderwidth=0,relief="flat",lightcolor=PANEL,darkcolor=PANEL)
+        style.map("Treeview",background=[("selected",SELECTED)],
+                  foreground=[("selected",FG)],bordercolor=[("focus",FOCUS)])
         style.configure("Treeview.Heading", background=SURFACE, foreground=DIM, relief="flat")
         style.configure("Horizontal.TScale", background=PANEL, troughcolor=SURFACE, sliderlength=18)
         r.option_add("*TCombobox*Listbox.background", SURFACE)
@@ -327,42 +395,49 @@ class Editor:
 
         top = ttk.Frame(r, padding=(18,12))
         top.grid(row=0,column=0,sticky="ew")
-        ttk.Label(top, text="SLAVE BEAST", font=(FONT,17,"bold")).pack(side="left")
-        self.file_label = ttk.Label(top, foreground=DIM)
-        self.file_label.pack(side="left", padx=20)
+        ttk.Label(top,text="SLAVE BEAST",font=(FONT,15,"bold")).pack(side="left")
+        ttk.Frame(top,width=1,height=20).pack(side="left",padx=(14,0))
+        self.file_label = ttk.Label(top,foreground=DIM,width=1)
         for label, fn in (("Save As", self.save_as), ("Save", self.save), ("Open", self.open_bank)):
             ttk.Button(top, text=label, command=fn).pack(side="right", padx=3)
         self.redo_button = ttk.Button(top, text="Redo", command=self.redo)
         self.redo_button.pack(side="right", padx=3)
         self.undo_button = ttk.Button(top, text="Undo", command=self.undo)
         self.undo_button.pack(side="right", padx=3)
+        self.file_label.pack(side="left",padx=(12,8),fill="x",expand=True)
 
         body = ttk.Frame(r)
         body.grid(row=1,column=0,sticky="nsew",padx=16,pady=(0,8))
-        body.columnconfigure(0, minsize=175, weight=0)
-        body.columnconfigure(1, minsize=320, weight=3)
-        body.columnconfigure(2, minsize=310, weight=2)
+        body.columnconfigure(0,minsize=172,weight=0)
+        body.columnconfigure(1,minsize=300,weight=2)
+        body.columnconfigure(2,minsize=330,weight=3)
         body.rowconfigure(0, weight=1)
         left, mid, right = [ttk.Frame(body, style="Panel.TFrame", padding=12) for _ in range(3)]
         for col, frame in enumerate((left,mid,right)):
             frame.grid(row=0,column=col,sticky="nsew",padx=(0,9) if col<2 else 0)
 
-        self.heading(left, "Presets")
-        self.buttons = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground="#4b2a38",
+        # Compact fixed settings first, flexible preset list takes remaining height.
+        self.heading(left,"Presets")
+        preset_settings=ttk.Frame(left,style="Panel.TFrame")
+        preset_settings.pack(side="bottom",fill="x")
+        ttk.Separator(preset_settings).pack(fill="x",pady=(0,8))
+        ttk.Label(preset_settings,text="Processing rate",style="Meta.TLabel").pack(anchor="w",pady=(0,3))
+        self.rate=ttk.Combobox(preset_settings,values=[f"{n/1000:g} kHz" for n in self.rates],
+                               state="readonly",width=13)
+        self.rate.pack(fill="x")
+        self.rate.bind("<<ComboboxSelected>>",self.change_rate)
+        self.trim=tk.BooleanVar(value=True)
+        self.trim_toggle=ttk.Checkbutton(preset_settings,text="Auto-trim silence",variable=self.trim,
+                                          command=self.invalidate)
+        self.trim_toggle.pack(anchor="w",pady=(5,0))
+        rename=ttk.Button(left,text="Rename…",style="Link.TButton",command=self.rename_dialog)
+        rename.pack(side="bottom",anchor="w",pady=(0,7))
+        self.buttons = tk.Listbox(left, bg=PANEL, fg=FG, selectbackground=SELECTED,
                                   selectforeground="white", borderwidth=0, highlightthickness=0,
                                   activestyle="none", font=(FONT,11), exportselection=False,
-                                  height=6, width=19)
-        self.buttons.pack(fill="x", pady=(1,12), ipady=7)
+                                  height=6,width=17,selectborderwidth=0)
+        self.buttons.pack(fill="both",expand=True,pady=(0,5))
         self.buttons.bind("<<ListboxSelect>>", self.select_button)
-        ttk.Button(left,text="Rename preset…",style="Small.TButton",command=self.rename_dialog).pack(fill="x")
-        ttk.Label(left, text="Processing rate", style="Dim.TLabel").pack(anchor="w",pady=(14,4))
-        self.rate = ttk.Combobox(left, values=[f"{n/1000:g} kHz" for n in self.rates],
-                                 state="readonly", width=13)
-        self.rate.pack(fill="x")
-        self.rate.bind("<<ComboboxSelected>>", self.change_rate)
-        self.trim = tk.BooleanVar(value=True)
-        ttk.Checkbutton(left, text="Auto-trim silence", variable=self.trim,
-                        command=self.invalidate).pack(anchor="w",pady=(12,0))
 
         head = ttk.Frame(mid, style="Panel.TFrame")
         head.pack(fill="x", pady=(0,10))
@@ -371,7 +446,31 @@ class Editor:
         self.chain_count.pack(side="right")
         self.add_button=ttk.Button(head,text="+ Add",style="Accent.TButton",command=self.add_menu)
         self.add_button.pack(side="right",padx=(0,10))
-        stack = ttk.Frame(mid,style="Panel.TFrame")
+        # Pack fixed footer before the chain viewport to avoid clipping in small windows.
+        bar=ttk.Frame(mid,style="Panel.TFrame")
+        bar.pack(side="bottom",fill="x",pady=(6,0))
+        ttk.Label(bar,text="Drag to reorder · Right-click for actions",style="Meta.TLabel").pack(side="left")
+        ttk.Button(bar,text="⋯",style="Link.TButton",command=self.more_menu).pack(side="right")
+        budget=ttk.Frame(mid,style="Panel.TFrame")
+        budget.pack(side="bottom",fill="x",pady=(8,0))
+        ttk.Separator(budget).pack(fill="x",pady=(0,8))
+        budget_head=ttk.Frame(budget,style="Panel.TFrame")
+        budget_head.pack(fill="x")
+        ttk.Label(budget_head,text="ESP render budget",style="Section.TLabel").pack(side="left")
+        self.budget_details=ttk.Button(budget_head,text="Details",style="Link.TButton",
+                                      command=self.show_budget_details,state="disabled")
+        self.budget_details.pack(side="right")
+        budget_info=ttk.Frame(budget,style="Panel.TFrame")
+        budget_info.pack(fill="x",pady=(3,4))
+        self.timing=ttk.Label(budget_info,style="BudgetValue.TLabel")
+        self.timing.pack(side="left")
+        self.budget_state=ttk.Label(budget_info,style="Meta.TLabel")
+        self.budget_state.pack(side="right")
+        self.budget_bar=BudgetMeter(budget)
+        self.budget_bar.pack(fill="x",pady=(0,4))
+        self.budget_note=ttk.Label(budget,style="Meta.TLabel")
+        self.budget_note.pack(anchor="w")
+        stack=ttk.Frame(mid,style="Panel.TFrame")
         stack.pack(fill="both",expand=True)
         self.tree = ttk.Treeview(stack,columns=("state","effect","time"),show="headings",selectmode="browse")
         self.tree.heading("state",text="On")
@@ -380,8 +479,8 @@ class Editor:
         self.tree.column("state",width=40,minwidth=38,stretch=False,anchor="center")
         self.tree.column("effect",width=180,minwidth=100)
         self.tree.column("time",width=65,minwidth=55,stretch=False,anchor="e")
-        self.tree.tag_configure("bypassed", foreground="#77808e")
-        self.tree.tag_configure("alternate", background="#1c1e22")
+        self.tree.tag_configure("bypassed",foreground="#92909b")
+        self.tree.tag_configure("alternate",background="#1d1d21")
         self.tree.pack(side="left",fill="both",expand=True)
         self.drop_line=tk.Frame(self.tree,bg=WET,height=2)
         scroll = ttk.Scrollbar(stack,orient="vertical",command=self.tree.yview)
@@ -397,28 +496,15 @@ class Editor:
         self.tree.bind("<Delete>",lambda _:self.delete())
         self.tree.bind("<Control-Up>",lambda _:self.move(-1))
         self.tree.bind("<Control-Down>",lambda _:self.move(1))
-        bar=ttk.Frame(mid,style="Panel.TFrame")
-        bar.pack(fill="x",pady=(8,0))
-        ttk.Label(bar,text="Right-click to add or edit  ·  Drag to reorder",
-                  style="Dim.TLabel",font=(FONT,9)).pack(side="left")
-        ttk.Button(bar,text="⋯",style="Small.TButton",command=self.more_menu).pack(side="right")
-
         inspector_head=ttk.Frame(right,style="Panel.TFrame")
         inspector_head.pack(fill="x",pady=(0,10))
-        ttk.Label(inspector_head,text="Parameters",style="Section.TLabel").pack(side="left")
+        ttk.Label(inspector_head,text="Parameters",style="Title.TLabel").pack(side="left")
         ttk.Checkbutton(inspector_head,text="Full range",variable=self.full_range,
                         command=self.toggle_range).pack(side="right")
         self.inspector_scroll = ScrollPanel(right)
         self.inspector_scroll.pack(fill="both",expand=True)
         self.inspector=self.inspector_scroll.content
-        ttk.Separator(right).pack(fill="x",pady=8)
-        ttk.Label(right,text="DSP budget",style="Section.TLabel").pack(anchor="w",pady=(0,5))
-        self.timing = ttk.Label(right,style="Dim.TLabel",justify="left",wraplength=280,font=(FONT,9))
-        self.timing.pack(anchor="w",pady=(0,4))
-        self.budget_bar=ttk.Progressbar(right,maximum=1,mode="determinate",style="Budget.Horizontal.TProgressbar")
-        self.budget_bar.pack(fill="x")
-
-        dock = ttk.Frame(r,style="Panel.TFrame",padding=(14,10))
+        dock = ttk.Frame(r,style="Panel.TFrame",padding=(12,8))
         dock.grid(row=2,column=0,sticky="ew",padx=16,pady=(0,4))
         controls = ttk.Frame(dock,style="Panel.TFrame")
         controls.pack(fill="x",pady=(0,7))
@@ -569,6 +655,8 @@ class Editor:
 
     def status_text(self,text):
         self.status.configure(text=text)
+        busy=text.startswith(("Rendering","Updating preview","Decoding","Recording","Cancelling"))
+        self.status.configure(foreground=DRY if busy else FG if text.startswith(("Preview ready","Playing")) else DIM)
 
     def refresh(self):
         self.refreshing = True
@@ -603,24 +691,28 @@ class Editor:
             if self.tree.exists(str(i)):
                 self.tree.set(str(i),"time",f"{times[i]:.2f}" if i in times else "—")
         target=self.bank.get("latencyBudgetMs",1000)
-        text=f"Target {target:g} ms  ·  ESP not measured"
-        self.budget_bar.configure(value=0,style="Budget.Horizontal.TProgressbar")
-        self.timing.configure(foreground=DIM)
+        self.budget_prediction=None
+        self.budget_details.configure(state="disabled")
+        text=f"— / {target:g} ms"
+        state="Awaiting preview"
+        note="Estimate · ESP not measured"
+        color=DIM
+        fraction=0
         if metrics:
             prediction=esp_budget.for_preview(metrics,trim=self.trim.get())
+            self.budget_prediction=prediction
             middle=prediction["scenarios"]["middle"]["ms"]
-            memory=prediction["bufferBytesTotal"]/2**20
-            text=(f"ESP model ~{middle:.0f} / {target:g} ms"
-                  f"  ·  {memory:.1f} MiB*"
-                  f"\nPC DSP {metrics['timingMs']['dsp']:.1f} ms  ·  Render {metrics['timingMs']['total']:.1f} ms"
-                  "\n*Uncalibrated scenario, not device peak")
-            self.budget_bar.configure(value=min(1,middle/target))
-            if middle>target:
-                self.timing.configure(foreground=WARN)
-                self.budget_bar.configure(style="Over.Horizontal.TProgressbar")
-            if metrics.get("tailRequestedSamples",0):
-                text+=f"  ·  Tail {metrics['tailSamples']/metrics['processingRate']:.2f} s"
-        self.timing.configure(text=text)
+            fraction=middle/target
+            percent=round(fraction*100)
+            text=f"{middle:.0f} / {target:g} ms"
+            state=f"{percent}% · "+("Over" if fraction>1 else "Near limit" if fraction>=.8 else "Within")
+            color=OVER if fraction>1 else WARN if fraction>=.8 else DRY
+            note="Estimate · Uncalibrated"
+            self.budget_details.configure(state="normal")
+        self.timing.configure(text=text,foreground=FG)
+        self.budget_state.configure(text=state,foreground=color)
+        self.budget_note.configure(text=note)
+        self.budget_bar.show(fraction,color)
         # Only the first active node's map corresponds to the raw input
         # waveform (plus trim offset). Later nodes report counts but cannot
         # truthfully overlay their post-effect coordinates on the raw take.
@@ -634,6 +726,29 @@ class Editor:
                               "envelope":metrics["outputEnvelope"]} if metrics else None)
         if redraw:self.waves.draw()
         self.export.configure(state="normal" if self.result else "disabled")
+
+    def show_budget_details(self):
+        if not self.budget_prediction or not self.result:return
+        prediction=self.budget_prediction
+        metrics=self.result["metrics"]
+        middle=prediction["scenarios"]["middle"]
+        stages=middle["stageMs"]
+        # The existing model includes conversion and resampling, not just effects.
+        grouped=[
+            ("Effects",sum(v for k,v in stages.items() if k.startswith("node:"))),
+            ("Rate conversion / copy",sum(stages.get(k,0) for k in ("inputSrc","outputSrc","srcKernel"))),
+            ("PCM I/O + trim + preparation",sum(stages.get(k,0) for k in ("pcmIn","pcmOut","trim","dspSetupAndTail"))),
+        ]
+        rows="\n".join(f"{name}:  {ms:.0f} ms" for name,ms in grouped)
+        memory=prediction["bufferBytesTotal"]/2**20
+        tail=metrics.get("tailSamples",0)/metrics["processingRate"]
+        messagebox.showinfo("ESP budget breakdown",
+            f"Estimated total: {middle['ms']:.0f} ms\n\n{rows}\n\n"
+            f"PC DSP: {metrics['timingMs']['dsp']:.1f} ms\n"
+            f"PC total: {metrics['timingMs']['total']:.1f} ms\n"
+            f"Modeled buffers: {memory:.1f} MiB\nOutput tail: {tail:.2f} s\n\n"
+            "Uncalibrated model, not a measured ESP benchmark or peak device RAM.",
+            parent=self.root)
 
     def guide_seconds(self):
         return self.source_seconds if self.source_seconds is not None else self.bank.get("maxRecordingSeconds",8)
@@ -681,9 +796,9 @@ class Editor:
             return
         node=self.chain[self.node_id]
         module=self.modules[node["type"]]
-        ttk.Label(self.inspector,text=title(node["type"]),font=(FONT,17,"bold"),style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(self.inspector,text=title(node["type"]),font=(FONT,18,"bold"),style="Panel.TLabel").pack(anchor="w")
         ttk.Label(self.inspector,text=ui_logic.CATEGORY_NAMES.get(module["category"],module["category"].title())+
-                  ("  ·  Bypassed" if node.get("bypass") else ""),style="Dim.TLabel").pack(anchor="w",pady=(1,12))
+                  ("  ·  Bypassed" if node.get("bypass") else ""),style="Dim.TLabel").pack(anchor="w",pady=(1,10))
         if not module["parameters"]:
             ttk.Label(self.inspector,text="No adjustable parameters",style="Dim.TLabel").pack(anchor="w")
         for p in module["parameters"]:
@@ -696,7 +811,7 @@ class Editor:
                  ((p["unit"] in ("Hz","ms","s") and hi/max(lo,1)>8) or
                   (lo>0 and key in ("drive","q","ratio","pitchRatio") and hi/lo>=4)))
             frame=ttk.Frame(self.inspector,style="Panel.TFrame")
-            frame.pack(fill="x",pady=(0,12))
+            frame.pack(fill="x",pady=(0,9))
             row=ttk.Frame(frame,style="Panel.TFrame")
             row.pack(fill="x")
             ttk.Label(row,text=LABELS.get(key,key),style="Panel.TLabel").pack(side="left")
@@ -722,10 +837,10 @@ class Editor:
             label.pack(side="left")
             self.parameter_limits[key]=label
             self.update_range_label(key,node[key])
-            reset=ttk.Button(actions,text="Reset",style="Small.TButton",command=lambda k=key:self.reset_param(k))
+            reset=ttk.Button(actions,text="Reset",style="Link.TButton",command=lambda k=key:self.reset_param(k))
             reset.pack(side="right",padx=(4,0))
             if p.get("modulatable"):
-                ttk.Button(actions,text="Mod ✓" if enabled else "Mod…",style="Small.TButton",
+                ttk.Button(actions,text="Mod ✓" if enabled else "Mod…",style="Link.TButton",
                            command=lambda k=key:self.edit_mod(k)).pack(side="right")
                 if enabled:
                     entry.configure(state="disabled")
@@ -1253,6 +1368,8 @@ class Editor:
         if hasattr(self,"dry_button"):
             self.dry_button.configure(text="■ Pre-FX" if self.playing and self.last_mode=="dry" else "▶ Pre-FX")
             self.wet_button.configure(text="■ Wet" if self.playing and self.last_mode=="wet" else "▶ Wet")
+            self.dry_button.configure(style="Accent.TButton" if self.playing and self.last_mode=="dry" else "TButton")
+            self.wet_button.configure(style="TButton" if self.playing and self.last_mode=="dry" else "Accent.TButton")
 
     def invalidate(self,light=False):
         redraw=not light or self.result is not None
@@ -1561,3 +1678,4 @@ def main():
 
 if __name__=="__main__":
     main()
+

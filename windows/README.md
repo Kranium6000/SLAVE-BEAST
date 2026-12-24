@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.12.3
+# SLAVE BEAST — Chain Editor 0.12.4
 
 Offline Windows editor. No ESP required.
 
@@ -152,3 +152,16 @@ Four event-based editing nodes are available under Sample. The timing panel repo
 - DSP budget shows the existing uncalibrated middle ESP scenario projected
   from the actual render counters, against the bank target, and host-style
   buffer accounting. The estimate is not a measured ESP benchmark.
+
+
+## Editor 0.12.4 — interface refinement
+
+- Neutral dark surfaces, consistent compact controls and more inspector space.
+- The budget stays beneath the chain, with exact estimate / target, percentage
+  and plain-language status; no meaning depends on color. The bar eases into
+  place and respects Windows' animation accessibility setting.
+- Details separates modeled effect processing, conversion/copy, and PCM/trim
+  preparation, plus PC timing and modeled buffers. These are **not measured
+  ESP timings**. The cost model is unchanged.
+- Auto-trim and the transport remain accessible at the minimum window size.
+- Playing dry or wet changes both the active control and its play/stop glyph.

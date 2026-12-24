@@ -58,6 +58,25 @@ with tempfile.TemporaryDirectory() as tmp:
         app.redo();assert len(app.chain)==3
         app.node_id=1;app.refresh()
         root.update()
+        # Budget text is meaningful without color, including >100%.
+        fake_metrics={"nodes":[],"timingMs":{"dsp":0.9,"total":64.4},
+                      "outputSamples":48000,"outputRate":48000,"outputEnvelope":[],
+                      "processingRate":24000,"tailSamples":24000}
+        prediction={"scenarios":{"middle":{"ms":1310,"stageMs":{"outputSrc":1200,"node:0:echo":110}}},
+                    "bufferBytesTotal":int(5.5*2**20)}
+        with patch.object(editor.esp_budget,"for_preview",return_value=prediction):
+            app.result={"metrics":fake_metrics}
+            app.refresh_info()
+            assert app.timing.cget("text")=="1310 / 1000 ms"
+            assert app.budget_state.cget("text")=="131% · Over"
+            assert app.budget_bar.target==1
+            with patch.object(editor.messagebox,"showinfo") as info:
+                app.show_budget_details()
+                assert "Rate conversion / copy:  1200 ms" in info.call_args.args[1]
+            app.result=None
+            app.refresh_info()
+            assert app.budget_state.cget("text")=="Awaiting preview"
+            assert app.budget_bar.target==0
         # Check that widgets carry our first-priority transport binding.
         def children(w):
             yield w
@@ -86,6 +105,7 @@ with tempfile.TemporaryDirectory() as tmp:
         root.geometry("960x660")
         root.update()
         assert app.tree.winfo_height()>60 and app.inspector_scroll.canvas.winfo_height()>60
+        assert app.trim_toggle.winfo_ismapped() and app.budget_bar.winfo_ismapped()
         assert app.wet_button.winfo_ismapped() and app.update_button.winfo_ismapped(),(
             root.geometry(),app.wet_button.winfo_ismapped(),app.update_button.winfo_ismapped())
         # Save both sizes if the CI desktop is available.
@@ -106,3 +126,4 @@ with tempfile.TemporaryDirectory() as tmp:
             print("Screenshot unavailable:",exc)
         app.shutdown()
 print("Actual Tk editor menu, guide, reorder, undo/redo, transport and layout: PASS")
+
