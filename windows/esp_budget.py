@@ -21,6 +21,32 @@ PROFILES = ("fast", "middle", "slow")
 CLOCK = 240_000_000
 
 
+def src_work(source_rate, target_rate, input_count, output_count):
+    """Native logical taps and estimated folded multiplications/extra adds.
+
+    Boundary windows and nonsymmetric phases use the full 64 taps. On the
+    normal audio path phases 0 and 32 fold exact symmetric coefficients.
+    Counts describe operations, not hardware timings.
+    """
+    if source_rate==target_rate or not input_count or not output_count:
+        return 0,0,0
+    taps=64*output_count
+    # Interior window centered at floor(i*source_rate/target_rate).
+    lo=min(output_count,(31*target_rate+source_rate-1)//source_rate)
+    hi=max(lo,min(output_count,(max(0,input_count-32)*target_rate+source_rate-1)//source_rate))
+    period=target_rate//math.gcd(source_rate,target_rate)
+    def occurrences(residue):
+        return (hi-1-residue)//period-(lo-1-residue)//period
+    # Model normal native rates, which have short exact rational cycles.
+    folded=0
+    if period<=64:
+        for i in range(period):
+            phase=(i*source_rate%target_rate)*64//target_rate
+            if phase in (0,32):
+                folded+=occurrences(i)*(31 if phase==0 else 32)
+    return taps,taps-folded,folded
+
+
 def estimate(m, *, trim=True, clock=CLOCK):
     """Model full-buffer serial render; kernel rebuilds included for rate round trips."""
     if m["sourceRate"] != 48000 or m["sourceChannels"] != 1 or m["outputRate"] != 48000:
@@ -31,7 +57,9 @@ def estimate(m, *, trim=True, clock=CLOCK):
     n, prep, wet, out = (m[k] for k in ("sourceSamples", "preparedSamples", "renderedSamples", "outputSamples"))
     # Finite scans, conversion, copying and post-peak limiting are included.
     # A single kernel cache is overwritten by alternating down/up cutoffs.
-    taps = 64 * (prep + out) if rate != 48000 else 0
+    in_taps,in_macs,in_pairs=src_work(48000,rate,n,prep)
+    out_taps,out_macs,out_pairs=src_work(rate,48000,wet,out)
+    taps=in_taps+out_taps
     tables = int(rate != 48000 and prep > 0) + int(rate != 48000 and out > 0)
     phases = ((rate // math.gcd(rate, 48000)) if prep else 0) + ((48000 // math.gcd(rate, 48000)) if out else 0) if rate != 48000 else 0
     fft_butterflies=sum((node.get("fftForwardFrames",0)+node.get("fftInverseFrames",0))*(node["fftSize"]//2)*int(math.log2(node["fftSize"])) for node in m["nodes"] if node.get("fftSize",0))
@@ -41,16 +69,17 @@ def estimate(m, *, trim=True, clock=CLOCK):
         copy = (5, 10, 20)[i]
         overhead = (12, 24, 48)[i]
         tap = (3, 6, 10)[i]
+        pair_add = (1, 1, 2)[i]
         kernel = (100_000, 500_000, 2_000_000)[i]
         stages = {
             "pcmIn": n * (8, 16, 32)[i],
-            "inputSrc": n * scan + prep * (64 * tap + overhead if rate != 48000 else copy),
+            "inputSrc": n * scan + (in_macs*tap+in_pairs*pair_add+prep*overhead if rate != 48000 else prep*copy),
             "trim": prep * (24, 48, 96)[i] if trim else 0,
             "dspSetupAndTail": m["trimmedSamples"] * scan + m["tailSamples"] * copy
                 + m["tailFadeSamples"] * overhead,
-            "outputSrc": (wet * scan + out * (64 * tap + overhead)) if rate != 48000 else 0,
+            "outputSrc": (wet * scan + out_macs*tap+out_pairs*pair_add+out*overhead) if rate != 48000 else 0,
             "srcKernel": phases * kernel / 64,
-            "pcmOut": out * (30, 60, 120)[i],
+            "pcmOut": out * (20, 40, 80)[i],
             "levelTargets": ((m["trimmedSamples"] if m.get("inputRmsEnabled") else 0)+
                              (out if m.get("outputRmsEnabled") else 0))*(12,24,48)[i],
         }
@@ -106,10 +135,10 @@ def estimate(m, *, trim=True, clock=CLOCK):
         "kernel": 64*64*4+16,
         "automationLanes": sum(node.get("modulationLanes",0) for node in m["nodes"])*172,
     }
-    return {"model": "uncalibrated-scenarios-v6", "deviceBenchmark": False, "clockHz": clock,
+    return {"model": "uncalibrated-scenarios-v7", "deviceBenchmark": False, "clockHz": clock,
             "processingRate": rate, "sourceSamples": n, "outputSamples": out,
             "eventAnalysisSamples":sum(node.get("eventAnalysisSamples",0) for node in m["nodes"]),
-            "fftButterflies": fft_butterflies,"wsolaComparisons":sum(n.get("wsolaComparisons",0) for n in m["nodes"]),"wsolaFilterTaps":sum(n.get("wsolaFilterTaps",0) for n in m["nodes"]),"srcTaps": taps, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
+            "fftButterflies": fft_butterflies,"wsolaComparisons":sum(n.get("wsolaComparisons",0) for n in m["nodes"]),"wsolaFilterTaps":sum(n.get("wsolaFilterTaps",0) for n in m["nodes"]),"srcTaps": taps, "srcMacs": in_macs+out_macs, "srcPairAdds": in_pairs+out_pairs, "kernelBuilds": tables, "kernelPhases": phases, "scenarios": result,
             "bufferBytes": memory, "bufferBytesTotal": sum(memory.values())}
 
 

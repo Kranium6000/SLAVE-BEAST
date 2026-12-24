@@ -57,7 +57,7 @@ void parallel_mix_and_rms(){
     std::vector<float> original(n);
     for(std::size_t i=0;i<n;++i)original[i]=.08f*std::sin(tau*220*i/rate)+.03f*std::sin(tau*700*i/rate);
     std::size_t count=0;const auto* ds=descriptors(count);
-    const TailConfig noTail{0,0};
+    const TailConfig noTail{0,0};unsigned fused=0;
     for(std::size_t i=0;i<count;++i){
         const auto& d=ds[i];float p[3]{};
         for(unsigned j=0;j<d.parameterCount;++j)p[j]=d.parameters[j].nyquistBound?std::min(d.parameters[j].initial,rate*.49f):d.parameters[j].initial;
@@ -74,13 +74,15 @@ void parallel_mix_and_rms(){
         };
         ChainPlan full,half,dry;auto w=render(100,full);auto m=render(50,half);auto z=render(0,dry);
         assert(z==original&&dry.scratchSamples==0);
-        assert(half.scratchSamples==full.scratchSamples+n);
+        if(half.scratchSamples==full.scratchSamples)++fused;
+        else assert(half.scratchSamples==full.scratchSamples+n);
         assert(m.size()==std::max(n,w.size()));
         for(std::size_t j=0;j<m.size();++j){
             const auto v=.5f*(j<n?original[j]:0)+.5f*(j<w.size()?w[j]:0);
             assert(std::abs(m[j]-v)<1e-5f);
         }
     }
+    assert(fused>=19);
     Fixture f(rate,n,n+rate);tone(f.audio,220,.02f);
     float gain=0;
     assert(normalize_rms(f.audio,-24,1,gain)==Status::Ok&&gain>1);
@@ -788,6 +790,39 @@ void time_pitch_tests(unsigned rate){
         tone(x,300);assert(process(x,s,&e,1)==Status::Ok&&x.count==p.outputSamples);
     }
 }
+void src_equivalence(){
+    for(unsigned inputRate:{8000u,12000u,16000u,24000u,32000u,44100u,48000u})
+    for(unsigned outputRate:{8000u,12000u,16000u,24000u,32000u,48000u}){
+        if(inputRate==outputRate)continue;
+        for(std::size_t length:{1u,37u,913u}){
+            std::vector<float> in(length),out((length*outputRate+inputRate-1)/inputRate);
+            for(std::size_t i=0;i<length;++i)in[i]=.6f*std::sin(.22f*i)+.1f*std::cos(.51f*i);
+            Buffer x{in.data(),length,length,inputRate},y{out.data(),0,out.size(),outputRate};
+            ResamplerWorkspace workspace{};
+            assert(resample(x,y,outputRate,workspace)==Status::Ok);
+            for(std::size_t i=0;i<out.size();++i){
+                const auto center=i*inputRate/outputRate;
+                const auto phase=(i*inputRate%outputRate)*64/outputRate;
+                float expected=0;
+                for(int k=0;k<64;++k){
+                    auto index=std::clamp(static_cast<int>(center)+k-31,0,static_cast<int>(length)-1);
+                    expected+=in[index]*workspace.kernel[phase][k];
+                }
+                assert(std::abs(out[i]-expected)<2e-6f);
+            }
+        }
+    }
+    // Every quantization threshold and its neighboring representable floats.
+    std::vector<float> samples;for(int q=-32768;q<32767;++q){
+        const float v=(q+.5f)/32768.f;
+        samples.push_back(std::nextafter(v,-1.f));samples.push_back(v);samples.push_back(std::nextafter(v,1.f));
+    }
+    std::vector<int16_t> pcm(samples.size());
+    Buffer x{samples.data(),samples.size(),samples.size(),48000};
+    assert(float_to_pcm16(x,pcm.data(),pcm.size())==Status::Ok);
+    for(std::size_t i=0;i<samples.size();++i)
+        assert(pcm[i]==std::clamp(std::lround(samples[i]*32768.f),-32768L,32767L));
+}
 void conversion(){
     ResamplerWorkspace workspace{};
     Fixture source(48000,48000,48000);tone(source.audio,1000);
@@ -857,7 +892,7 @@ void bench(unsigned rate){
 }
 }
 int main(){
-    core();registry_test();parallel_mix_and_rms();conversion();hooks_test();fft_tests();
+    core();registry_test();parallel_mix_and_rms();src_equivalence();conversion();hooks_test();fft_tests();
     for(unsigned rate:{48000u,32000u,24000u,16000u,12000u,8000u}){trim_tests(rate);filter_tests(rate);tail_tests(rate);sample_edit_tests(rate);expanded_tests(rate);grain_tests(rate);modulation_tests(rate);spectral_tests(rate);time_pitch_tests(rate);event_tests(rate);}
     std::cout<<"Core, registry, rate-aware filtering/delay, effect tails, sample manipulation, expanded DSP, trim, resampling, PCM conversion, cancellation and bounds: PASS\n";
     for(unsigned rate:{48000u,24000u,16000u,8000u})bench(rate);

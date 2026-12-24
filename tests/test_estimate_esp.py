@@ -24,6 +24,9 @@ with tempfile.TemporaryDirectory() as tmp:
         r = estimate(m, trim=False)
         assert not r["deviceBenchmark"]
         assert r["srcTaps"] == (64*(m["preparedSamples"]+m["outputSamples"]) if rate!=48000 else 0)
+        assert r["srcMacs"]+r["srcPairAdds"]==r["srcTaps"]
+        assert 0<=r["srcMacs"]<=r["srcTaps"]
+        if rate==24000:assert r["srcMacs"]<.6*r["srcTaps"]
         assert r["kernelBuilds"] == (2 if rate!=48000 else 0)
         assert r["kernelPhases"] == ((48000+rate)//math.gcd(48000,rate) if rate!=48000 else 0)
         assert r["outputSamples"] > r["sourceSamples"]
@@ -70,3 +73,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert result["eventAnalysisSamples"]==n["eventAnalysisSamples"]>=n["inputSamples"]*2
         assert n["scratchSamples"]==257 and n["outputSamples"]==2*n["inputSamples"]
 print("ESP scenario accounting: all six sample rates passed.")
+

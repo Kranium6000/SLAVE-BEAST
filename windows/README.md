@@ -1,4 +1,4 @@
-# SLAVE BEAST — Chain Editor 0.12.5
+# SLAVE BEAST — Chain Editor 0.12.6
 
 Offline Windows editor. No ESP required.
 
@@ -183,3 +183,37 @@ Four event-based editing nodes are available under Sample. The timing panel repo
   ceiling; target may be unattainable on transient or extremely quiet audio.
   Not LUFS and not a calibrated SPL measurement. Off by default for existing
   banks to preserve sound. Pre-FX audition includes input conditioning.
+
+## Editor 0.12.6 — native performance pass
+
+- SRC keeps the same 64-tap windowed-sinc coefficients, phase mapping and boundary
+  policy. Short rational phase schedules avoid hot-loop division; symmetric
+  zero and half-sample phases fold into 33/32 multiplications when coefficients
+  match, with a generic fallback. Independent accumulators change floating-point
+  summation order; reference comparisons cover all native rates and 44.1 kHz.
+- PCM16 uses bounded integer conversion with the same half-away rounding;
+  exhaustive threshold-neighbor tests compare to the former lround path.
+- FFT skips unity twiddle multiplies and fuses inverse scaling into its final
+  stage. WSOLA's prefilter uses an interior fast path.
+- Static Mix is folded into 19 eligible algorithms instead of allocating dry
+  scratch; automated and other effects retain the general parallel path.
+  An 8 s, 24 kHz node avoids 768,000 bytes of dry scratch when eligible.
+- ESP budget now models folded MACs and pair additions separately; still
+  hypothetical, not measured on hardware.
+
+Host-only comparison (8 seconds, same GNU C++17 -O3 benchmark; individual
+medians, not an ESP timing claim):
+
+| Test | 0.12.5 | 0.12.6 |
+|---|---:|---:|
+| 48→24 kHz SRC | 7.51 ms | 3.25 ms |
+| 24→48 kHz SRC | 14.88 ms | 6.60 ms |
+| PCM16 conversion | 1.68 ms | 0.37 ms |
+| 100 FFT 8192 round trips | 26.26 ms | 23.08 ms |
+| 24 kHz echo | 0.39 ms | 0.42 ms |
+
+Reproduce with:
+```
+g++ -std=c++17 -O3 -I dsp dsp/engine.cpp tests/benchmark_optimization.cpp -o opt-bench
+./opt-bench
+```

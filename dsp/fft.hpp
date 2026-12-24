@@ -30,22 +30,29 @@ struct Plan {
                 z[2*i]=z[2*j];z[2*i+1]=z[2*j+1];z[2*j]=re;z[2*j+1]=im;
             }
         }
-        for(unsigned len=2;len<=size;len*=2){
-            if(h.cancelled&&h.cancelled(h.user))return Status::Cancelled;
+        // A unity twiddle is always exact; skip its complex multiply. The
+        // inverse's final stage also applies scaling in-place, saving a pass.
+        const auto stage=[&](unsigned len,float scale,bool scaled){
             const unsigned half=len/2,stride=size/len;
             for(unsigned base=0;base<size;base+=len){
-                for(unsigned j=0;j<half;++j){
+                const unsigned a=2*base,b=a+len;
+                const float ar=z[a],ai=z[a+1],br=z[b],bi=z[b+1];
+                z[a]=ar+br;z[a+1]=ai+bi;z[b]=ar-br;z[b+1]=ai-bi;
+                if(scaled){z[a]*=scale;z[a+1]*=scale;z[b]*=scale;z[b+1]*=scale;}
+                for(unsigned j=1;j<half;++j){
                     const unsigned k=j*stride,a=2*(base+j),b=a+len;
                     const float wr=roots[2*k],wi=inverse?-roots[2*k+1]:roots[2*k+1];
                     const float br=z[b],bi=z[b+1],ar=z[a],ai=z[a+1];
                     const float tr=wr*br-wi*bi,ti=wr*bi+wi*br;
                     z[a]=ar+tr;z[a+1]=ai+ti;z[b]=ar-tr;z[b+1]=ai-ti;
+                    if(scaled){z[a]*=scale;z[a+1]*=scale;z[b]*=scale;z[b+1]*=scale;}
                 }
             }
-        }
-        if(inverse){
-            const float scale=1.f/size;
-            for(unsigned i=0;i<2*size;++i)z[i]*=scale;
+        };
+        for(unsigned len=2;len<=size;len*=2){
+            if(h.cancelled&&h.cancelled(h.user))return Status::Cancelled;
+            if(inverse&&len==size)stage(len,1.f/size,true);
+            else stage(len,1.f,false);
         }
         return Status::Ok;
     }
@@ -59,3 +66,4 @@ struct Plan {
     }
 };
 }
+

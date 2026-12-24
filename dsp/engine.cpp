@@ -662,9 +662,14 @@ Status wsola_render(Buffer& x,Buffer scratch,Effect e,const Hooks& h,SpectralSta
         for(std::size_t i=0;i<n;++i){
             if(checkpoint(h,i))return Status::Cancelled;
             float v=0;
-            for(int j=-radius;j<=radius;++j){
-                const auto k=static_cast<int64_t>(i)+j;
-                if(k>=0&&static_cast<std::size_t>(k)<n)v+=x.data[k]*taps[j+radius];
+            if(i>=radius&&i+radius<n){
+                const float* ptr=x.data+i-radius;
+                for(int j=0;j<2*radius+1;++j)v+=ptr[j]*taps[j];
+            }else{
+                for(int j=-radius;j<=radius;++j){
+                    const auto k=static_cast<int64_t>(i)+j;
+                    if(k>=0&&static_cast<std::size_t>(k)<n)v+=x.data[k]*taps[j+radius];
+                }
             }
             src[i]=v;
             stats.wsolaFilterTaps+=1+std::min<std::size_t>(i,radius)+std::min<std::size_t>(n-1-i,radius);
@@ -975,6 +980,26 @@ Status apply_modulated(Buffer& x,Effect e,const Hooks& h) noexcept {
     }
     default:return Status::Invalid;
     }
+}
+// Fold static parallel mix into the node's existing linear dry/wet blend.
+// Internal state sees exactly the original dry signal; no dry snapshot needed.
+// Automation and other length/phase-domain algorithms take the generic route.
+Effect fold_mix(Effect e) noexcept {
+    if(e.wetMix<=0||e.wetMix>=100||e.modulationCount)return e;
+    const float mix=e.wetMix*.01f;
+    switch(e.kind){
+    case Kind::Gain:e.a=(1.f-mix)+mix*e.a;break;
+    case Kind::Bias:e.a*=mix;break;
+    case Kind::Ring:case Kind::Tremolo:case Kind::Allpass:case Kind::WaveShape:
+    case Kind::HardClip:case Kind::RateReduce:case Kind::Rectifier:case Kind::Slew:
+        e.b*=mix;break;
+    case Kind::Bitcrusher:case Kind::Wavefolder:case Kind::Chebyshev:
+    case Kind::Chorus:case Kind::Vibrato:case Kind::Phaser:case Kind::Comb:
+    case Kind::Diffusion:case Kind::Reverb:case Kind::PitchShift:
+        e.c*=mix;break;
+    default:return e;
+    }
+    e.wetMix=100;return e;
 }
 bool has_tail(Effect e) noexcept {
     return (e.kind==Kind::Echo&&active_parameter(e,1,e.b))||(e.kind==Kind::Comb&&e.c!=0)||
@@ -1348,7 +1373,7 @@ void peak_limit(Buffer x,float ceiling) noexcept {
     ceiling=std::clamp(ceiling,0.f,1.f); float peak=0;
     for(std::size_t i=0;i<x.count;++i){if(!std::isfinite(x.data[i])) x.data[i]=0; peak=std::max(peak,std::abs(x.data[i]));}
     const float g=peak>ceiling?ceiling/peak:1.f;
-    for(std::size_t i=0;i<x.count;++i) x.data[i]*=g;
+    if(g!=1.f)for(std::size_t i=0;i<x.count;++i) x.data[i]*=g;
 }
 Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
                   const Effect* chain,std::size_t count,ChainPlan& result,const Hooks& h,
@@ -1397,13 +1422,13 @@ Status plan_chain(std::size_t inputSamples,std::size_t capacity,unsigned rate,
         }
         if(e.kind==Kind::Crop&&e.a>=e.b) return Status::Invalid;
         if(e.kind==Kind::Slice&&e.b>e.a) return Status::Invalid;
-        if(tailNode==count&&has_tail(e)) tailNode=j;
+        if(tailNode==count&&has_tail(fold_mix(e))) tailNode=j;
     }
     const auto plan=[&](std::size_t extra) noexcept {
         std::size_t n=inputSamples,peak=n,scratch=0;
         for(std::size_t j=0;j<count;++j){
             if(cancelled(h)) return Status::Cancelled;
-            const auto e=chain[j];
+            const auto e=fold_mix(chain[j]);
             if(e.bypass||e.wetMix==0) continue;
             if(j==tailNode&&n){
                 if(extra>capacity-n) return Status::CapacityExceeded;
@@ -1474,7 +1499,7 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
     if(rc!=Status::Ok)return rc;
     const auto padded=planned.tailSamples,requested=planned.requestedTailSamples;
     std::size_t tailNode=count;
-    for(std::size_t j=0;j<count;++j)if(!chain[j].bypass&&chain[j].wetMix>0&&has_tail(chain[j])){tailNode=j;break;}
+    for(std::size_t j=0;j<count;++j)if(!chain[j].bypass&&chain[j].wetMix>0&&has_tail(fold_mix(chain[j]))){tailNode=j;break;}
     rc=check_finite(x,h); if(rc!=Status::Ok) return rc;
     std::size_t applied=0;
     for(std::size_t j=0;j<count;++j){
@@ -1488,9 +1513,10 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
             }
             x.count+=padded; applied=padded;
         }
-        const auto baseWorkspace=required_workspace(chain[j],x.rate,x.count);
+        const auto effect=fold_mix(chain[j]);
+        const auto baseWorkspace=required_workspace(effect,x.rate,x.count);
         const auto dryCount=x.count;
-        const bool blend=chain[j].wetMix<100&&dryCount>0;
+        const bool blend=effect.wetMix<100&&dryCount>0;
         const auto workspace=baseWorkspace+(blend?dryCount:0);
         // Keep the dry snapshot after the existing node workspace, which remains
         // reusable. Endpoint bypasses need no extra memory or blend pass.
@@ -1502,7 +1528,7 @@ Status process(Buffer& x,Buffer s,const Effect* chain,std::size_t count,const Ho
         Buffer nodeScratch=s;
         if(blend)nodeScratch.capacity=baseWorkspace;
         SpectralStats fftStats{};EventStats eventStats{};
-        rc=event_kind(chain[j].kind)?event_render(x,nodeScratch,chain[j],h,j,eventStats):spectral_kind(chain[j].kind)?spectral_render(x,nodeScratch,chain[j],h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,nodeScratch,chain[j],h,fftStats):apply(x,nodeScratch,chain[j],h);
+        rc=event_kind(chain[j].kind)?event_render(x,nodeScratch,effect,h,j,eventStats):spectral_kind(chain[j].kind)?spectral_render(x,nodeScratch,effect,h,fftStats):chain[j].kind==Kind::Wsola?wsola_render(x,nodeScratch,effect,h,fftStats):apply(x,nodeScratch,effect,h);
         if(rc==Status::Ok&&!spectral_kind(chain[j].kind)&&!already_finite(chain[j].kind)) rc=check_finite(x,h);
         std::size_t blendSamples=0;
         if(rc==Status::Ok&&blend){
@@ -1597,7 +1623,7 @@ Status trim(Buffer& x,const TrimConfig& c,TrimResult& result,const Hooks& h) noe
     first=first>pad?first-pad:0; last=std::min(length,last+pad);
     result.first=first;result.last=last;
     x.count=last-first;
-    for(std::size_t i=0;i<x.count;++i){if(checkpoint(h,i)) return Status::Cancelled; x.data[i]=x.data[first+i];}
+    if(first)for(std::size_t i=0;i<x.count;++i){if(checkpoint(h,i)) return Status::Cancelled; x.data[i]=x.data[first+i];}
     const auto fade=std::min(x.count/2,samples_ms(c.fadeMs,x.rate));
     for(std::size_t i=0;i<fade;++i){const float g=fade>1?static_cast<float>(i)/(fade-1):0.f; x.data[i]*=g; x.data[x.count-1-i]*=g;}
     return Status::Ok;
@@ -1610,7 +1636,15 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
     // Integer calculation gives a deterministic rounded-up output length.
     const std::size_t n=(static_cast<uint64_t>(in.count)*target+in.rate-1)/in.rate;
     if(n>out.capacity) return Status::CapacityExceeded;
-    auto rc=check_finite(in,h); if(rc!=Status::Ok) return rc;
+    // Pair sums are safe for ordinary audio; exceptionally large finite input
+    // uses the generic dot path instead.
+    bool pairSafe=true;
+    for(std::size_t i=0;i<in.count;++i){
+        if(checkpoint(h,i))return Status::Cancelled;
+        const float v=in.data[i];
+        if(!std::isfinite(v))return Status::NonFinite;
+        pairSafe=pairSafe&&std::abs(v)<=1e30f;
+    }
     if(!n){out.count=0;out.rate=target;return Status::Ok;}
     if(target==in.rate){
         for(std::size_t i=0;i<n;++i){if(checkpoint(h,i)) return Status::Cancelled;out.data[i]=in.data[i];}
@@ -1653,10 +1687,30 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
         }
         // Exact rational phase advance. Avoid per-sample 64-bit division on MCU.
         const unsigned step=in.rate/target,remStep=in.rate%target;
-        unsigned center=0,rem=0;
+        // Exact short rational cycles cover every native processing rate.
+        // Precompute phase and carry so no division/remainder in the hot loop.
+        unsigned phases[64]{},advances[64]{};
+        const bool shortCycle=period<=64;
+        if(shortCycle){
+            unsigned r=0;
+            for(unsigned k=0;k<period;++k){
+                phases[k]=r*ResamplerWorkspace::phases/target;
+                r+=remStep;advances[k]=step+(r>=target);
+                if(r>=target)r-=target;
+            }
+        }
+        unsigned center=0,rem=0,phaseIndex=0;
+        // For zero and half-sample phases the Hann-windowed sinc has paired
+        // coefficients. Confirm equality before folding to preserve other libm
+        // implementations; generic phases retain all 64 taps.
+        bool sym0=pairSafe,sym32=pairSafe;
+        if(required&1)for(unsigned k=0;k<31;++k)
+            sym0=sym0&&work.kernel[0][k]==work.kernel[0][62-k];
+        if(required&(uint64_t{1}<<32))for(unsigned k=0;k<32;++k)
+            sym32=sym32&&work.kernel[32][k]==work.kernel[32][63-k];
         for(std::size_t i=0;i<n;++i){
             if(checkpoint(h,i)) return Status::Cancelled;
-            const unsigned p=rem*ResamplerWorkspace::phases/target;
+            const unsigned p=shortCycle?phases[phaseIndex]:rem*ResamplerWorkspace::phases/target;
             float sum=0;
             const int first=static_cast<int>(center)-half+1;
             const float* kernel=work.kernel[p];
@@ -1664,7 +1718,34 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
             // hot tap loop needs no index clamping or boundary branches.
             if(first>=0&&static_cast<std::size_t>(first)+ResamplerWorkspace::taps<=in.count){
                 const float* data=in.data+first;
-                for(unsigned k=0;k<ResamplerWorkspace::taps;++k)sum+=data[k]*kernel[k];
+                // Independent partial sums unblock multiply/add pipelines.
+                // The two symmetric phases nearly halve the multiplications.
+                float s0=0,s1=0,s2=0,s3=0;
+                if(p==32&&sym32){
+                    for(unsigned k=0;k<32;k+=4){
+                        s0+=(data[k]+data[63-k])*kernel[k];
+                        s1+=(data[k+1]+data[62-k])*kernel[k+1];
+                        s2+=(data[k+2]+data[61-k])*kernel[k+2];
+                        s3+=(data[k+3]+data[60-k])*kernel[k+3];
+                    }
+                }else if(p==0&&sym0){
+                    for(unsigned k=0;k<28;k+=4){
+                        s0+=(data[k]+data[62-k])*kernel[k];
+                        s1+=(data[k+1]+data[61-k])*kernel[k+1];
+                        s2+=(data[k+2]+data[60-k])*kernel[k+2];
+                        s3+=(data[k+3]+data[59-k])*kernel[k+3];
+                    }
+                    s0+=(data[28]+data[34])*kernel[28];
+                    s1+=(data[29]+data[33])*kernel[29];
+                    s2+=(data[30]+data[32])*kernel[30];
+                    s3+=data[31]*kernel[31]+data[63]*kernel[63];
+                }else{
+                    for(unsigned k=0;k<64;k+=4){
+                        s0+=data[k]*kernel[k];s1+=data[k+1]*kernel[k+1];
+                        s2+=data[k+2]*kernel[k+2];s3+=data[k+3]*kernel[k+3];
+                    }
+                }
+                sum=(s0+s1)+(s2+s3);
             }else{
                 for(unsigned k=0;k<ResamplerWorkspace::taps;++k){
                     const int idx=std::clamp(first+static_cast<int>(k),0,static_cast<int>(in.count)-1);
@@ -1673,8 +1754,12 @@ Status resample(const Buffer& in,Buffer& out,unsigned target,ResamplerWorkspace&
             }
             if(!std::isfinite(sum)) return Status::NonFinite;
             out.data[i]=sum;
-            center+=step;rem+=remStep;
-            if(rem>=target){rem-=target;++center;}
+            if(shortCycle){
+                center+=advances[phaseIndex];if(++phaseIndex==period)phaseIndex=0;
+            }else{
+                center+=step;rem+=remStep;
+                if(rem>=target){rem-=target;++center;}
+            }
         }
     }
     out.rate=target;out.count=n;return Status::Ok;
@@ -1693,7 +1778,12 @@ Status float_to_pcm16(const Buffer& in,int16_t* out,std::size_t cap,float ceilin
     }
     for(std::size_t i=0;i<in.count;++i){
         const float v=std::clamp(in.data[i],-ceiling,ceiling);
-        out[i]=static_cast<int16_t>(std::clamp(std::lround(v*32768.f),-32768L,32767L));
+        // The range is bounded to [-32768,32768]. Use explicit truncation and
+        // half-away rounding (same PCM values as lround, no per-sample libm).
+        const float scaled=v*32768.f;
+        int q=static_cast<int>(scaled);const float frac=scaled-q;
+        q+=(frac>=.5f)-(frac<=-.5f);
+        out[i]=static_cast<int16_t>(std::clamp(q,-32768,32767));
     }
     return Status::Ok;
 }
